@@ -511,21 +511,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     setTopographicOverlayOpacity(safe);
     try { localStorage.setItem('gis_topographic_opacity', String(safe)); } catch {}
   }, []);
-  const applyMapAppearancePreset = useCallback((preset: 'natural' | 'satellite_terrain' | 'relief') => {
-    const values = preset === 'natural'
-      ? { brightness: 100, contrast: 100, saturation: 100, topo: false, topoOpacity: 55, hillshade: false, hillshadeOpacity: 55, blend: 'multiply' as HillshadeBlendMode }
-      : preset === 'satellite_terrain'
-      ? { brightness: 105, contrast: 110, saturation: 90, topo: true, topoOpacity: 35, hillshade: true, hillshadeOpacity: 45, blend: 'multiply' as HillshadeBlendMode }
-      : { brightness: 95, contrast: 115, saturation: 75, topo: true, topoOpacity: 55, hillshade: true, hillshadeOpacity: 65, blend: 'multiply' as HillshadeBlendMode };
-    updateBasemapFilter('brightness', values.brightness);
-    updateBasemapFilter('contrast', values.contrast);
-    updateBasemapFilter('saturation', values.saturation);
-    updateTopographicOverlay(values.topo);
-    updateTopographicOpacity(values.topoOpacity);
-    updateHillshadeEnabled(values.hillshade);
-    updateHillshadeOpacity(values.hillshadeOpacity);
-    updateHillshadeBlendMode(values.blend);
-  }, [updateBasemapFilter, updateTopographicOverlay, updateTopographicOpacity, updateHillshadeEnabled, updateHillshadeOpacity, updateHillshadeBlendMode]);
   const [hillshadeEnabled, setHillshadeEnabled] = useState<boolean>(() => {
     try { return localStorage.getItem('gis_hillshade_enabled') === 'true'; } catch { return false; }
   });
@@ -572,6 +557,21 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     setHillshadeBlendMode(mode);
     try { localStorage.setItem('gis_hillshade_blend', mode); } catch {}
   }, []);
+  const applyMapAppearancePreset = useCallback((preset: 'natural' | 'satellite_terrain' | 'relief') => {
+    const values = preset === 'natural'
+      ? { brightness: 100, contrast: 100, saturation: 100, topo: false, topoOpacity: 55, hillshade: false, hillshadeOpacity: 55, blend: 'multiply' as HillshadeBlendMode }
+      : preset === 'satellite_terrain'
+      ? { brightness: 105, contrast: 110, saturation: 90, topo: true, topoOpacity: 35, hillshade: true, hillshadeOpacity: 45, blend: 'multiply' as HillshadeBlendMode }
+      : { brightness: 95, contrast: 115, saturation: 75, topo: true, topoOpacity: 55, hillshade: true, hillshadeOpacity: 65, blend: 'multiply' as HillshadeBlendMode };
+    updateBasemapFilter('brightness', values.brightness);
+    updateBasemapFilter('contrast', values.contrast);
+    updateBasemapFilter('saturation', values.saturation);
+    updateTopographicOverlay(values.topo);
+    updateTopographicOpacity(values.topoOpacity);
+    updateHillshadeEnabled(values.hillshade);
+    updateHillshadeOpacity(values.hillshadeOpacity);
+    updateHillshadeBlendMode(values.blend);
+  }, [updateBasemapFilter, updateTopographicOverlay, updateTopographicOpacity, updateHillshadeEnabled, updateHillshadeOpacity, updateHillshadeBlendMode]);
   useEffect(() => {
     const pane = leafletMapRef.current?.getPane('terrainPane');
     if (pane) pane.style.mixBlendMode = hillshadeBlendMode;
