@@ -551,10 +551,12 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const next = [...previous];
       const [item] = next.splice(currentIndex, 1);
       next.splice(nextIndex, 0, item);
-      try { localStorage.setItem('gis_raster_overlay_order', JSON.stringify(next)); } catch {}
       return next;
     });
   }, []);
+  useEffect(() => {
+    try { localStorage.setItem('gis_raster_overlay_order', JSON.stringify(rasterOverlayOrder)); } catch {}
+  }, [rasterOverlayOrder]);
   const [hillshadeBlendMode, setHillshadeBlendMode] = useState<HillshadeBlendMode>(() => {
     try {
       const saved = localStorage.getItem('gis_hillshade_blend') as HillshadeBlendMode | null;
