@@ -3,6 +3,7 @@ import {
   computeHillshadeGrid,
   computeHornTerrainMetrics,
   decodeTerrariumImageData,
+  generateTerrainContourSegments,
   decodeTerrariumPixel,
   lonLatToTerrainTilePixel,
   terrariumTileUrl,
@@ -51,6 +52,16 @@ const eastRising = {
 const slopeMetrics = computeHornTerrainMetrics(eastRising, 10, 10);
 assert.ok(slopeMetrics.slopeDegrees[center] > 0);
 assert.ok(Math.abs(slopeMetrics.aspectDegrees[center] - 270) < 0.01);
+
+const contours = generateTerrainContourSegments(eastRising, 10, 5);
+assert.ok(contours.length > 0);
+assert.ok(contours.every((segment) => segment.elevationMetres === 5 || segment.elevationMetres === 15));
+assert.ok(contours.every((segment) =>
+  Number.isFinite(segment.start.x) && Number.isFinite(segment.start.y)
+  && Number.isFinite(segment.end.x) && Number.isFinite(segment.end.y)
+));
+assert.throws(() => generateTerrainContourSegments(eastRising, 0), RangeError);
+assert.throws(() => generateTerrainContourSegments(eastRising, 1, 0, 1), RangeError);
 
 const noData = {
   width: 3,
