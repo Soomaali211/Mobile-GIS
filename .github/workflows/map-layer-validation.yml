@@ -5,6 +5,7 @@ on:
     branches: [main, master]
     paths:
       - 'src/**'
+      - 'scripts/terrain-elevation-tests.ts'
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.ts'
@@ -33,6 +34,9 @@ jobs:
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Focused terrain engine tests
+        run: npm run test:terrain
 
       - name: TypeScript validation (existing repository baseline)
         id: typecheck
