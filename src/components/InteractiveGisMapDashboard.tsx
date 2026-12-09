@@ -511,6 +511,21 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     setTopographicOverlayOpacity(safe);
     try { localStorage.setItem('gis_topographic_opacity', String(safe)); } catch {}
   }, []);
+  const applyMapAppearancePreset = useCallback((preset: 'natural' | 'satellite_terrain' | 'relief') => {
+    const values = preset === 'natural'
+      ? { brightness: 100, contrast: 100, saturation: 100, topo: false, topoOpacity: 55, hillshade: false, hillshadeOpacity: 55, blend: 'multiply' as HillshadeBlendMode }
+      : preset === 'satellite_terrain'
+      ? { brightness: 105, contrast: 110, saturation: 90, topo: true, topoOpacity: 35, hillshade: true, hillshadeOpacity: 45, blend: 'multiply' as HillshadeBlendMode }
+      : { brightness: 95, contrast: 115, saturation: 75, topo: true, topoOpacity: 55, hillshade: true, hillshadeOpacity: 65, blend: 'multiply' as HillshadeBlendMode };
+    updateBasemapFilter('brightness', values.brightness);
+    updateBasemapFilter('contrast', values.contrast);
+    updateBasemapFilter('saturation', values.saturation);
+    updateTopographicOverlay(values.topo);
+    updateTopographicOpacity(values.topoOpacity);
+    updateHillshadeEnabled(values.hillshade);
+    updateHillshadeOpacity(values.hillshadeOpacity);
+    updateHillshadeBlendMode(values.blend);
+  }, [updateBasemapFilter, updateTopographicOverlay, updateTopographicOpacity, updateHillshadeEnabled, updateHillshadeOpacity, updateHillshadeBlendMode]);
   const [hillshadeEnabled, setHillshadeEnabled] = useState<boolean>(() => {
     try { return localStorage.getItem('gis_hillshade_enabled') === 'true'; } catch { return false; }
   });
@@ -1899,7 +1914,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     }
 
     // Optional topographic raster overlay can be combined with satellite or any other basemap.
-    if (topographicOverlayEnabled) {
+    if (topographicOverlayEnabled && basemapMode !== 'topographic') {
       const topographicOverlay = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
         pane: 'topographicPane',
         subdomains: ['a', 'b', 'c'],
@@ -5763,6 +5778,12 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                     )}
 
                     <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <div className="font-semibold text-[10px]">Qaababka Muuqaalka (Presets)</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button type="button" onClick={() => applyMapAppearancePreset('natural')} className="rounded-md border border-current/15 px-1.5 py-1.5 text-[9px] font-semibold">Natural</button>
+                        <button type="button" onClick={() => applyMapAppearancePreset('satellite_terrain')} className="rounded-md border border-current/15 px-1.5 py-1.5 text-[9px] font-semibold">Satellite + Terrain</button>
+                        <button type="button" onClick={() => applyMapAppearancePreset('relief')} className="rounded-md border border-current/15 px-1.5 py-1.5 text-[9px] font-semibold">Relief</button>
+                      </div>
                       <div className="font-semibold text-[10px]">Muuqaalka Basemap-ka</div>
                       {([['brightness', 'Iftiinka', basemapBrightness], ['contrast', 'Kala-duwanaanshaha', basemapContrast], ['saturation', 'Dheregsanaanta midabka', basemapSaturation]] as const).map(([kind, label, value]) => (
                         <label key={kind} className="block space-y-0.5">
