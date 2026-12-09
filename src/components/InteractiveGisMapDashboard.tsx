@@ -522,6 +522,22 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       return saved && ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'darken', 'lighten'].includes(saved) ? saved : 'multiply';
     } catch { return 'multiply'; }
   });
+  const [basemapBrightness, setBasemapBrightness] = useState<number>(() => {
+    try { const v = localStorage.getItem('gis_basemap_brightness'); return v === null ? 100 : Math.max(0, Math.min(200, Number(v) || 100)); } catch { return 100; }
+  });
+  const [basemapContrast, setBasemapContrast] = useState<number>(() => {
+    try { const v = localStorage.getItem('gis_basemap_contrast'); return v === null ? 100 : Math.max(0, Math.min(200, Number(v) || 100)); } catch { return 100; }
+  });
+  const [basemapSaturation, setBasemapSaturation] = useState<number>(() => {
+    try { const v = localStorage.getItem('gis_basemap_saturation'); return v === null ? 100 : Math.max(0, Math.min(200, Number(v) || 100)); } catch { return 100; }
+  });
+  const updateBasemapFilter = useCallback((kind: 'brightness' | 'contrast' | 'saturation', value: number) => {
+    const safe = Math.max(0, Math.min(200, value));
+    if (kind === 'brightness') setBasemapBrightness(safe);
+    else if (kind === 'contrast') setBasemapContrast(safe);
+    else setBasemapSaturation(safe);
+    try { localStorage.setItem(`gis_basemap_${kind}`, String(safe)); } catch {}
+  }, []);
   const updateHillshadeBlendMode = useCallback((mode: HillshadeBlendMode) => {
     setHillshadeBlendMode(mode);
     try { localStorage.setItem('gis_hillshade_blend', mode); } catch {}
@@ -530,6 +546,10 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const pane = leafletMapRef.current?.getPane('terrainPane');
     if (pane) pane.style.mixBlendMode = hillshadeBlendMode;
   }, [hillshadeBlendMode]);
+  useEffect(() => {
+    const pane = leafletMapRef.current?.getPane('basemapPane');
+    if (pane) pane.style.filter = `brightness(${basemapBrightness}%) contrast(${basemapContrast}%) saturate(${basemapSaturation}%)`;
+  }, [basemapBrightness, basemapContrast, basemapSaturation]);
   const [tileOfflineFallbackNotice, setTileOfflineFallbackNotice] = useState<boolean>(false);
   const [isLoadingTiles, setIsLoadingTiles] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(17);
@@ -1656,6 +1676,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       zoomDelta: 0.5,
     });
 
+    const basemapPane = map.createPane('basemapPane');
+    basemapPane.style.zIndex = '200';
+    basemapPane.style.filter = `brightness(${basemapBrightness}%) contrast(${basemapContrast}%) saturate(${basemapSaturation}%)`;
+    const labelPane = map.createPane('labelPane');
+    labelPane.style.zIndex = '210';
     const terrainPane = map.createPane('terrainPane');
     terrainPane.style.zIndex = '250';
     terrainPane.style.mixBlendMode = 'multiply';
@@ -1784,6 +1809,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
     if (basemapMode === 'osm') {
       const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        pane: 'basemapPane',
         maxNativeZoom: 19,
         maxZoom: 22,
         crossOrigin: true,
@@ -1795,6 +1821,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       tileGroup.addLayer(osmLayer);
     } else if (basemapMode === 'topographic') {
       const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        pane: 'basemapPane',
         subdomains: ['a', 'b', 'c'],
         maxNativeZoom: 17,
         maxZoom: 20,
@@ -1810,6 +1837,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         ? 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
         : 'https://mt{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}';
       const googleSatLayer = L.tileLayer(googleSatUrl, {
+        pane: 'basemapPane',
         subdomains: ['0', '1', '2', '3'],
         maxNativeZoom: 20,
         maxZoom: 22,
@@ -1824,6 +1852,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const satLayer = L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
         {
+          pane: 'basemapPane',
           maxNativeZoom: 19,
           maxZoom: 22,
           crossOrigin: true,
@@ -1839,6 +1868,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         const labelsLayer = L.tileLayer(
           'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
           {
+            pane: 'labelPane',
             maxNativeZoom: 19,
             maxZoom: 22,
             opacity: 0.9,
@@ -5698,6 +5728,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         />
                       </label>
                     )}
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <div className="font-semibold text-[10px]">Muuqaalka Basemap-ka</div>
+                      {([['brightness', 'Iftiinka', basemapBrightness], ['contrast', 'Kala-duwanaanshaha', basemapContrast], ['saturation', 'Dheregsanaanta midabka', basemapSaturation]] as const).map(([kind, label, value]) => (
+                        <label key={kind} className="block space-y-0.5">
+                          <span className="flex justify-between text-[10px]"><span>{label}</span><span className="tabular-nums">{value}%</span></span>
+                          <input type="range" min="0" max="200" step="5" value={value} onChange={(e) => updateBasemapFilter(kind, Number(e.target.value))} className="w-full accent-[#22C55E]" />
+                        </label>
+                      ))}
+                      <button type="button" onClick={() => { updateBasemapFilter('brightness', 100); updateBasemapFilter('contrast', 100); updateBasemapFilter('saturation', 100); }} className="text-[10px] underline opacity-75">Dib ugu celi 100%</button>
+                    </div>
 
                     <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
                       <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
