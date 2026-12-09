@@ -128,6 +128,7 @@ export type BasemapMode =
   | 'topographic'
   | 'paper_pdf'
   | 'offline_vector';
+type HillshadeBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten';
 export type MapCartographicStyle = 'nashqad' | 'layout11' | 'heerarka' | 'inheritance';
 export type MapQuickPlotFilter =
   | 'all'
@@ -515,6 +516,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     setHillshadeOpacity(safeValue);
     try { localStorage.setItem('gis_hillshade_opacity', String(safeValue)); } catch {}
   }, []);
+  const [hillshadeBlendMode, setHillshadeBlendMode] = useState<HillshadeBlendMode>(() => {
+    try {
+      const saved = localStorage.getItem('gis_hillshade_blend') as HillshadeBlendMode | null;
+      return saved && ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'darken', 'lighten'].includes(saved) ? saved : 'multiply';
+    } catch { return 'multiply'; }
+  });
+  const updateHillshadeBlendMode = useCallback((mode: HillshadeBlendMode) => {
+    setHillshadeBlendMode(mode);
+    try { localStorage.setItem('gis_hillshade_blend', mode); } catch {}
+  }, []);
+  useEffect(() => {
+    const pane = leafletMapRef.current?.getPane('terrainPane');
+    if (pane) pane.style.mixBlendMode = hillshadeBlendMode;
+  }, [hillshadeBlendMode]);
   const [tileOfflineFallbackNotice, setTileOfflineFallbackNotice] = useState<boolean>(false);
   const [isLoadingTiles, setIsLoadingTiles] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(17);
@@ -5690,6 +5705,16 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <input type="checkbox" checked={hillshadeEnabled} onChange={(e) => updateHillshadeEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
                       </label>
                       <div className={`space-y-1 ${hillshadeEnabled ? '' : 'opacity-40'}`}>
+                        <label className="block text-[10px]">Habka Isku-darka (Blend)</label>
+                        <select value={hillshadeBlendMode} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeBlendMode(e.target.value as HillshadeBlendMode)} className={`w-full rounded-md border px-2 py-1 text-[10px] ${isPaperMode ? 'bg-white border-slate-300 text-slate-900' : 'bg-[#0F1B2D] border-[#243449] text-[#F8FAFC]'}`}>
+                          <option value="multiply">Multiply — muuqaalka terrain</option>
+                          <option value="normal">Normal</option>
+                          <option value="overlay">Overlay</option>
+                          <option value="soft-light">Soft Light</option>
+                          <option value="screen">Screen</option>
+                          <option value="darken">Darken</option>
+                          <option value="lighten">Lighten</option>
+                        </select>
                         <div className="flex items-center justify-between text-[10px]"><span>Hufnaanta Hillshade</span><span className="tabular-nums">{hillshadeOpacity}%</span></div>
                         <input type="range" min="0" max="100" step="5" value={hillshadeOpacity} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
                       </div>
