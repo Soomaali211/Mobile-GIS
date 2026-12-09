@@ -132,6 +132,112 @@ export function computeHornTerrainMetrics(
   return { width, height, slopeDegrees, aspectDegrees };
 }
 
+export interface TerrainContourPoint {
+  x: number;
+  y: number;
+}
+
+export interface TerrainContourSegment {
+  elevationMetres: number;
+  start: TerrainContourPoint;
+  end: TerrainContourPoint;
+}
+
+/**
+ * Generate marching-squares contour segments in grid pixel coordinates.
+ * Segments can be joined into polylines by matching their endpoints in a renderer.
+ * NoData cells are skipped; interval must be positive and output is capped defensively.
+ */
+export function generateTerrainContourSegments(
+  grid: TerrainGrid,
+  intervalMetres: number,
+  baseElevationMetres = 0,
+  maxContourLevels = 500,
+  maxSegments = 1_000_000
+): TerrainContourSegment[] {
+  const { width, height, elevations } = grid;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2 || elevations.length !== width * height) {
+    throw new RangeError('Contour grid must be at least 2x2 and match its elevation array.');
+  }
+  if (!(intervalMetres > 0) || !Number.isFinite(intervalMetres) || !Number.isFinite(baseElevationMetres)) {
+    throw new RangeError('Contour interval must be positive and contour base must be finite.');
+  }
+
+  let minimum = Infinity;
+  let maximum = -Infinity;
+  for (const elevation of elevations) {
+    if (!Number.isFinite(elevation)) continue;
+    minimum = Math.min(minimum, elevation);
+    maximum = Math.max(maximum, elevation);
+  }
+  if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) return [];
+
+  const firstIndex = Math.ceil((minimum - baseElevationMetres) / intervalMetres);
+  const lastIndex = Math.floor((maximum - baseElevationMetres) / intervalMetres);
+  if (lastIndex < firstIndex) return [];
+  if (lastIndex - firstIndex + 1 > maxContourLevels) {
+    throw new RangeError(`Contour request exceeds the ${maxContourLevels} level safety limit.`);
+  }
+
+  const segments: TerrainContourSegment[] = [];
+  const at = (x: number, y: number) => elevations[y * width + x];
+  const edgePairs: Array<[number, number]> = [[0, 1], [1, 2], [2, 3], [3, 0]];
+
+  for (let levelIndex = firstIndex; levelIndex <= lastIndex; levelIndex += 1) {
+    const level = baseElevationMetres + levelIndex * intervalMetres;
+    for (let y = 0; y < height - 1; y += 1) {
+      for (let x = 0; x < width - 1; x += 1) {
+        const values = [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)];
+        if (!values.every(Number.isFinite)) continue;
+        const corners: TerrainContourPoint[] = [
+          { x, y }, { x: x + 1, y }, { x: x + 1, y: y + 1 }, { x, y: y + 1 },
+        ];
+        const intersections: Array<{ edge: number; point: TerrainContourPoint }> = [];
+
+        edgePairs.forEach(([a, b], edge) => {
+          const va = values[a], vb = values[b];
+          if ((va < level && vb >= level) || (vb < level && va >= level)) {
+            const fraction = (level - va) / (vb - va);
+            intersections.push({
+              edge,
+              point: {
+                x: corners[a].x + (corners[b].x - corners[a].x) * fraction,
+                y: corners[a].y + (corners[b].y - corners[a].y) * fraction,
+              },
+            });
+          }
+        });
+
+        const unique = intersections.filter((item, index, all) =>
+          all.findIndex((candidate) =>
+            Math.abs(candidate.point.x - item.point.x) < 1e-9
+            && Math.abs(candidate.point.y - item.point.y) < 1e-9
+          ) === index
+        );
+        const pairs: Array<[number, number]> = [];
+        if (unique.length === 2) pairs.push([0, 1]);
+        else if (unique.length === 4) {
+          const centreIsHigh = values.reduce((sum, value) => sum + value, 0) / 4 >= level;
+          if (centreIsHigh) pairs.push([0, 1], [2, 3]);
+          else pairs.push([0, 3], [1, 2]);
+        }
+
+        for (const [a, b] of pairs) {
+          if (segments.length >= maxSegments) {
+            throw new RangeError(`Contour request exceeds the ${maxSegments} segment safety limit.`);
+          }
+          segments.push({
+            elevationMetres: level,
+            start: unique[a].point,
+            end: unique[b].point,
+          });
+        }
+      }
+    }
+  }
+  return segments;
+}
+
 /** Render a grayscale hillshade grid from Horn slope/aspect metrics. */
 export function computeHillshadeGrid(
   metrics: TerrainMetricsGrid,
