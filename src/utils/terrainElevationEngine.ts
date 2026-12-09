@@ -122,7 +122,8 @@ export function computeHornTerrainMetrics(
       const dzdx = ((c + 2 * f + i) - (a + 2 * d + g)) / (8 * cellSizeXMetres);
       const dzdy = ((g + 2 * h + i) - (a + 2 * b + c)) / (8 * cellSizeYMetres);
       const slope = Math.atan(Math.hypot(dzdx, dzdy));
-      const aspect = (Math.atan2(-dzdx, -dzdy) * 180) / Math.PI;
+      // Grid rows increase southward; convert the north/south derivative before deriving azimuth.
+      const aspect = (Math.atan2(-dzdx, dzdy) * 180) / Math.PI;
       const index = y * width + x;
       slopeDegrees[index] = (slope * 180) / Math.PI;
       aspectDegrees[index] = (aspect + 360) % 360;
