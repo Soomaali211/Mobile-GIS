@@ -500,7 +500,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   });
   const [hillshadeOpacity, setHillshadeOpacity] = useState<number>(() => {
     try {
-      const value = Number(localStorage.getItem('gis_hillshade_opacity'));
+      const stored = localStorage.getItem('gis_hillshade_opacity');
+      if (stored === null) return 55;
+      const value = Number(stored);
       return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 55;
     } catch { return 55; }
   });
