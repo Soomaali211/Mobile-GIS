@@ -129,6 +129,8 @@ export type BasemapMode =
   | 'paper_pdf'
   | 'offline_vector';
 type HillshadeBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten';
+type RasterOverlayKey = 'topographic' | 'hillshade';
+const DEFAULT_RASTER_OVERLAY_ORDER: RasterOverlayKey[] = ['topographic', 'hillshade'];
 export type MapCartographicStyle = 'nashqad' | 'layout11' | 'heerarka' | 'inheritance';
 export type MapQuickPlotFilter =
   | 'all'
@@ -531,6 +533,28 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     setHillshadeOpacity(safeValue);
     try { localStorage.setItem('gis_hillshade_opacity', String(safeValue)); } catch {}
   }, []);
+  const [rasterOverlayOrder, setRasterOverlayOrder] = useState<RasterOverlayKey[]>(() => {
+    try {
+      const saved = localStorage.getItem('gis_raster_overlay_order');
+      if (!saved) return DEFAULT_RASTER_OVERLAY_ORDER;
+      const parsed = JSON.parse(saved) as unknown;
+      if (!Array.isArray(parsed)) return DEFAULT_RASTER_OVERLAY_ORDER;
+      const valid = parsed.filter((key): key is RasterOverlayKey => key === 'topographic' || key === 'hillshade');
+      return [...new Set(valid), ...DEFAULT_RASTER_OVERLAY_ORDER.filter((key) => !valid.includes(key))];
+    } catch { return DEFAULT_RASTER_OVERLAY_ORDER; }
+  });
+  const moveRasterOverlay = useCallback((key: RasterOverlayKey, delta: -1 | 1) => {
+    setRasterOverlayOrder((previous) => {
+      const currentIndex = previous.indexOf(key);
+      const nextIndex = currentIndex + delta;
+      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= previous.length) return previous;
+      const next = [...previous];
+      const [item] = next.splice(currentIndex, 1);
+      next.splice(nextIndex, 0, item);
+      try { localStorage.setItem('gis_raster_overlay_order', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
   const [hillshadeBlendMode, setHillshadeBlendMode] = useState<HillshadeBlendMode>(() => {
     try {
       const saved = localStorage.getItem('gis_hillshade_blend') as HillshadeBlendMode | null;
@@ -576,6 +600,15 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const pane = leafletMapRef.current?.getPane('terrainPane');
     if (pane) pane.style.mixBlendMode = hillshadeBlendMode;
   }, [hillshadeBlendMode]);
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const topographicPane = map.getPane('topographicPane');
+    const terrainPane = map.getPane('terrainPane');
+    const orderIndex = (key: RasterOverlayKey) => rasterOverlayOrder.indexOf(key);
+    if (topographicPane) topographicPane.style.zIndex = String(220 + orderIndex('topographic') * 10);
+    if (terrainPane) terrainPane.style.zIndex = String(220 + orderIndex('hillshade') * 10);
+  }, [rasterOverlayOrder]);
   useEffect(() => {
     const pane = leafletMapRef.current?.getPane('basemapPane');
     if (pane) pane.style.filter = `brightness(${basemapBrightness}%) contrast(${basemapContrast}%) saturate(${basemapSaturation}%)`;
@@ -5825,6 +5858,24 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <input type="range" min="0" max="100" step="5" value={hillshadeOpacity} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
                       </div>
                       <p className="text-[9px] opacity-65 leading-snug">Hillshade waa muuqaalka hadhka buuraha; ma aha DEM elevation raw. Xogta waxaa bixiya Esri.</p>
+                    </div>
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-1.5">
+                      <div className="text-[10px] font-bold opacity-75">Kala hormarinta lakabyada raster-ka</div>
+                      {rasterOverlayOrder.map((key, index) => {
+                        const label = key === 'topographic' ? 'Topographic' : 'Hillshade';
+                        const enabled = key === 'topographic' ? topographicOverlayEnabled : hillshadeEnabled;
+                        return (
+                          <div key={key} className="flex items-center justify-between gap-2 text-[10px]">
+                            <span className={enabled ? 'font-semibold' : 'opacity-45'}>{index + 1}. {label}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <button type="button" aria-label={`Kor u qaad ${label}`} disabled={index === 0} onClick={() => moveRasterOverlay(key, -1)} className="rounded border border-current/15 p-1 disabled:opacity-25"><ArrowUp className="w-3 h-3" /></button>
+                              <button type="button" aria-label={`Hoos u dhig ${label}`} disabled={index === rasterOverlayOrder.length - 1} onClick={() => moveRasterOverlay(key, 1)} className="rounded border border-current/15 p-1 disabled:opacity-25"><ArrowDown className="w-3 h-3" /></button>
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <p className="text-[9px] opacity-60">Kala hormarintu waxay beddeshaa lakabka kore iyo kan hoose marka labaduba muuqdaan.</p>
                     </div>
 
                     {basemapMode === 'google_satellite' && (
