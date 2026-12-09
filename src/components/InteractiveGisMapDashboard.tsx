@@ -5840,7 +5840,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
                     <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
                       <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
-                        <span className="inline-flex items-center gap-1.5"><Mountain className="w-3.5 h-3.5" /> DEM Hillshade (Esri)</span>
+                        <span className="inline-flex items-center gap-1.5"><Mountain className="w-3.5 h-3.5" /> Hillshade (Esri)</span>
                         <input type="checkbox" checked={hillshadeEnabled} onChange={(e) => updateHillshadeEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
                       </label>
                       <div className={`space-y-1 ${hillshadeEnabled ? '' : 'opacity-40'}`}>
