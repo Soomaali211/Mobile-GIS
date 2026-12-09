@@ -496,6 +496,21 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       // Ignore
     }
   }, []);
+  const [topographicOverlayEnabled, setTopographicOverlayEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('gis_topographic_overlay') === 'true'; } catch { return false; }
+  });
+  const [topographicOverlayOpacity, setTopographicOverlayOpacity] = useState<number>(() => {
+    try { const raw = localStorage.getItem('gis_topographic_opacity'); const v = raw === null ? 55 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 55; } catch { return 55; }
+  });
+  const updateTopographicOverlay = useCallback((enabled: boolean) => {
+    setTopographicOverlayEnabled(enabled);
+    try { localStorage.setItem('gis_topographic_overlay', String(enabled)); } catch {}
+  }, []);
+  const updateTopographicOpacity = useCallback((value: number) => {
+    const safe = Math.max(0, Math.min(100, value));
+    setTopographicOverlayOpacity(safe);
+    try { localStorage.setItem('gis_topographic_opacity', String(safe)); } catch {}
+  }, []);
   const [hillshadeEnabled, setHillshadeEnabled] = useState<boolean>(() => {
     try { return localStorage.getItem('gis_hillshade_enabled') === 'true'; } catch { return false; }
   });
@@ -523,13 +538,13 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     } catch { return 'multiply'; }
   });
   const [basemapBrightness, setBasemapBrightness] = useState<number>(() => {
-    try { const v = localStorage.getItem('gis_basemap_brightness'); return v === null ? 100 : Math.max(0, Math.min(200, Number(v) || 100)); } catch { return 100; }
+    try { const raw = localStorage.getItem('gis_basemap_brightness'); const v = raw === null ? 100 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100; } catch { return 100; }
   });
   const [basemapContrast, setBasemapContrast] = useState<number>(() => {
-    try { const v = localStorage.getItem('gis_basemap_contrast'); return v === null ? 100 : Math.max(0, Math.min(200, Number(v) || 100)); } catch { return 100; }
+    try { const raw = localStorage.getItem('gis_basemap_contrast'); const v = raw === null ? 100 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100; } catch { return 100; }
   });
   const [basemapSaturation, setBasemapSaturation] = useState<number>(() => {
-    try { const v = localStorage.getItem('gis_basemap_saturation'); return v === null ? 100 : Math.max(0, Math.min(200, Number(v) || 100)); } catch { return 100; }
+    try { const raw = localStorage.getItem('gis_basemap_saturation'); const v = raw === null ? 100 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100; } catch { return 100; }
   });
   const updateBasemapFilter = useCallback((kind: 'brightness' | 'contrast' | 'saturation', value: number) => {
     const safe = Math.max(0, Math.min(200, value));
@@ -1681,6 +1696,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     basemapPane.style.filter = `brightness(${basemapBrightness}%) contrast(${basemapContrast}%) saturate(${basemapSaturation}%)`;
     const labelPane = map.createPane('labelPane');
     labelPane.style.zIndex = '210';
+    const topographicPane = map.createPane('topographicPane');
+    topographicPane.style.zIndex = '220';
+    topographicPane.style.mixBlendMode = 'multiply';
     const terrainPane = map.createPane('terrainPane');
     terrainPane.style.zIndex = '250';
     terrainPane.style.mixBlendMode = 'multiply';
@@ -1880,6 +1898,21 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       }
     }
 
+    // Optional topographic raster overlay can be combined with satellite or any other basemap.
+    if (topographicOverlayEnabled) {
+      const topographicOverlay = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        pane: 'topographicPane',
+        subdomains: ['a', 'b', 'c'],
+        maxNativeZoom: 17,
+        maxZoom: 20,
+        opacity: topographicOverlayOpacity / 100,
+        crossOrigin: true,
+        attribution: '&copy; <a href="https://opentopomap.org">OpenTopoMap</a> &mdash; map data &copy; OpenStreetMap contributors',
+      });
+      topographicOverlay.on('tileerror', handleTileError);
+      tileGroup.addLayer(topographicOverlay);
+    }
+
     // Optional global hillshade overlay. It is kept in a dedicated pane so it
     // composites above the selected basemap and below editable GIS features.
     if (hillshadeEnabled) {
@@ -1897,7 +1930,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       hillshadeLayer.on('tileerror', handleTileError);
       tileGroup.addLayer(hillshadeLayer);
     }
-  }, [basemapMode, showHybridLabels, hillshadeEnabled, hillshadeOpacity]);
+  }, [basemapMode, showHybridLabels, topographicOverlayEnabled, topographicOverlayOpacity, hillshadeEnabled, hillshadeOpacity]);
 
   // Render GIS Vector Layers (Plots, Blocks, Wadis/Dooxyada, City Road Connection, Special Areas, Boundary)
   // Clipped cleanly to the official Farm Boundary display extent without mutating original GIS geometries.
@@ -5738,6 +5771,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         </label>
                       ))}
                       <button type="button" onClick={() => { updateBasemapFilter('brightness', 100); updateBasemapFilter('contrast', 100); updateBasemapFilter('saturation', 100); }} className="text-[10px] underline opacity-75">Dib ugu celi 100%</button>
+                    </div>
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+                        <span className="inline-flex items-center gap-1.5"><Mountain className="w-3.5 h-3.5" /> Topographic overlay</span>
+                        <input type="checkbox" checked={topographicOverlayEnabled} onChange={(e) => updateTopographicOverlay(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                      </label>
+                      <div className={`space-y-1 ${topographicOverlayEnabled ? '' : 'opacity-40'}`}>
+                        <div className="flex items-center justify-between text-[10px]"><span>Hufnaanta Topographic</span><span className="tabular-nums">{topographicOverlayOpacity}%</span></div>
+                        <input type="range" min="0" max="100" step="5" value={topographicOverlayOpacity} disabled={!topographicOverlayEnabled} onChange={(e) => updateTopographicOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
+                      </div>
                     </div>
 
                     <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
