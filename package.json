@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "tsx scripts/run-regression-tests.ts",
+    "test:terrain": "tsx scripts/terrain-elevation-tests.ts",
     "apk:init": "npm run build && npx cap add android && node scripts/configure-android-permissions.mjs",
     "apk:sync": "npm run build && rm -rf dist/assets/aistudio && npx cap sync android && rm -rf android/app/src/main/assets/public/assets/aistudio && node scripts/configure-android-permissions.mjs",
     "apk:build": "npm run apk:sync && chmod +x android/gradlew && ./android/gradlew -p android assembleRelease --no-daemon -Dorg.gradle.jvmargs=\"-Xmx768m -XX:MaxMetaspaceSize=384m\" --max-workers=1 && cp android/app/build/outputs/apk/release/app-release.apk ./DHUL-QORSHEEYE.apk",
