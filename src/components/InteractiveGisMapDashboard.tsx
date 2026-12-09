@@ -125,6 +125,7 @@ export type BasemapMode =
   | 'google_satellite'
   | 'satellite'
   | 'osm'
+  | 'topographic'
   | 'paper_pdf'
   | 'offline_vector';
 export type MapCartographicStyle = 'nashqad' | 'layout11' | 'heerarka' | 'inheritance';
@@ -421,7 +422,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const saved = localStorage.getItem('beeraha_basemap_mode') as BasemapMode | null;
       if (
         saved &&
-        ['google_satellite', 'satellite', 'osm', 'paper_pdf', 'offline_vector'].includes(saved)
+        ['google_satellite', 'satellite', 'osm', 'topographic', 'paper_pdf', 'offline_vector'].includes(saved)
       ) {
         return saved;
       }
@@ -493,6 +494,24 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     } catch {
       // Ignore
     }
+  }, []);
+  const [hillshadeEnabled, setHillshadeEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('gis_hillshade_enabled') === 'true'; } catch { return false; }
+  });
+  const [hillshadeOpacity, setHillshadeOpacity] = useState<number>(() => {
+    try {
+      const value = Number(localStorage.getItem('gis_hillshade_opacity'));
+      return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 55;
+    } catch { return 55; }
+  });
+  const updateHillshadeEnabled = useCallback((enabled: boolean) => {
+    setHillshadeEnabled(enabled);
+    try { localStorage.setItem('gis_hillshade_enabled', String(enabled)); } catch {}
+  }, []);
+  const updateHillshadeOpacity = useCallback((value: number) => {
+    const safeValue = Math.max(0, Math.min(100, value));
+    setHillshadeOpacity(safeValue);
+    try { localStorage.setItem('gis_hillshade_opacity', String(safeValue)); } catch {}
   }, []);
   const [tileOfflineFallbackNotice, setTileOfflineFallbackNotice] = useState<boolean>(false);
   const [isLoadingTiles, setIsLoadingTiles] = useState<boolean>(false);
@@ -1620,6 +1639,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       zoomDelta: 0.5,
     });
 
+    const terrainPane = map.createPane('terrainPane');
+    terrainPane.style.zIndex = '250';
+    terrainPane.style.mixBlendMode = 'multiply';
     const tileGroup = L.layerGroup().addTo(map);
     const overlayGroup = L.layerGroup().addTo(map);
     const gpsGroup = L.layerGroup().addTo(map);
@@ -1754,6 +1776,18 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       osmLayer.on('load', () => setIsLoadingTiles(false));
       osmLayer.on('tileerror', handleTileError);
       tileGroup.addLayer(osmLayer);
+    } else if (basemapMode === 'topographic') {
+      const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        subdomains: ['a', 'b', 'c'],
+        maxNativeZoom: 17,
+        maxZoom: 20,
+        crossOrigin: true,
+        attribution: '&copy; <a href="https://opentopomap.org">OpenTopoMap</a> &mdash; map data &copy; OpenStreetMap contributors',
+      });
+      topoLayer.on('loading', () => setIsLoadingTiles(true));
+      topoLayer.on('load', () => setIsLoadingTiles(false));
+      topoLayer.on('tileerror', handleTileError);
+      tileGroup.addLayer(topoLayer);
     } else if (basemapMode === 'google_satellite') {
       const googleSatUrl = showHybridLabels
         ? 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
@@ -1798,7 +1832,25 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         tileGroup.addLayer(labelsLayer);
       }
     }
-  }, [basemapMode, showHybridLabels]);
+
+    // Optional global hillshade overlay. It is kept in a dedicated pane so it
+    // composites above the selected basemap and below editable GIS features.
+    if (hillshadeEnabled) {
+      const hillshadeLayer = L.tileLayer(
+        'https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
+        {
+          pane: 'terrainPane',
+          maxNativeZoom: 13,
+          maxZoom: 18,
+          opacity: hillshadeOpacity / 100,
+          crossOrigin: true,
+          attribution: 'Hillshade &copy; Esri',
+        }
+      );
+      hillshadeLayer.on('tileerror', handleTileError);
+      tileGroup.addLayer(hillshadeLayer);
+    }
+  }, [basemapMode, showHybridLabels, hillshadeEnabled, hillshadeOpacity]);
 
   // Render GIS Vector Layers (Plots, Blocks, Wadis/Dooxyada, City Road Connection, Special Areas, Boundary)
   // Clipped cleanly to the official Farm Boundary display extent without mutating original GIS geometries.
@@ -5574,6 +5626,21 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
                       <button
                         type="button"
+                        onClick={() => setBasemapMode('topographic')}
+                        className={`min-h-[32px] px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          basemapMode === 'topographic'
+                            ? 'bg-[#22C55E] text-[#05130B]'
+                            : isPaperMode
+                            ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            : 'bg-[#0F1B2D] border border-[#243449] text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        <Mountain className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Topographic</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => setBasemapMode('paper_pdf')}
                         className={`min-h-[32px] px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                           basemapMode === 'paper_pdf'
@@ -5614,6 +5681,18 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         />
                       </label>
                     )}
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+                        <span className="inline-flex items-center gap-1.5"><Mountain className="w-3.5 h-3.5" /> DEM Hillshade (Esri)</span>
+                        <input type="checkbox" checked={hillshadeEnabled} onChange={(e) => updateHillshadeEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                      </label>
+                      <div className={`space-y-1 ${hillshadeEnabled ? '' : 'opacity-40'}`}>
+                        <div className="flex items-center justify-between text-[10px]"><span>Hufnaanta Hillshade</span><span className="tabular-nums">{hillshadeOpacity}%</span></div>
+                        <input type="range" min="0" max="100" step="5" value={hillshadeOpacity} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
+                      </div>
+                      <p className="text-[9px] opacity-65 leading-snug">Hillshade waa muuqaalka hadhka buuraha; ma aha DEM elevation raw. Xogta waxaa bixiya Esri.</p>
+                    </div>
 
                     {basemapMode === 'google_satellite' && (
                       <p className="text-[10px] opacity-70 leading-snug">
