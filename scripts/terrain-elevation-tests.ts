@@ -53,6 +53,18 @@ const slopeMetrics = computeHornTerrainMetrics(eastRising, 10, 10);
 assert.ok(slopeMetrics.slopeDegrees[center] > 0);
 assert.ok(Math.abs(slopeMetrics.aspectDegrees[center] - 270) < 0.01);
 
+const northRising = {
+  width: 3,
+  height: 3,
+  elevations: new Float32Array([
+    20, 20, 20,
+    10, 10, 10,
+    0, 0, 0,
+  ]),
+};
+const northMetrics = computeHornTerrainMetrics(northRising, 10, 10);
+assert.ok(Math.abs(northMetrics.aspectDegrees[center] - 180) < 0.01);
+
 const contours = generateTerrainContourSegments(eastRising, 10, 5);
 assert.ok(contours.length > 0);
 assert.ok(contours.every((segment) => segment.elevationMetres === 5 || segment.elevationMetres === 15));
