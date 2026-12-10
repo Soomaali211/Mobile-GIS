@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { computeHillshadeGrid, computeHornTerrainMetrics, decodeTerrariumImageData, generateTerrainContourSegments, lonLatToTerrainTilePixel, terrariumTileUrl, type TerrainGrid } from '../utils/terrainElevationEngine';
+import { computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
+import { loadTerrariumGrid } from '../utils/terrainTileStorage';
 import {
   ArrowDown,
   ArrowUp,
@@ -1885,36 +1886,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     let active = true;
     let scheduled: ReturnType<typeof setTimeout> | null = null;
 
-    const loadGrid = (z: number, x: number, y: number): Promise<TerrainGrid> => {
-      const key = `${z}/${x}/${y}`;
-      const cached = demTileCacheRef.current.get(key);
-      if (cached) return Promise.resolve(cached);
-      return new Promise((resolve, reject) => {
-        const image = new Image();
-        image.crossOrigin = 'anonymous';
-        image.decoding = 'async';
-        image.onload = () => {
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = image.naturalWidth || 256;
-            canvas.height = image.naturalHeight || 256;
-            const context = canvas.getContext('2d', { willReadFrequently: true });
-            if (!context) throw new Error('Canvas lama heli karo.');
-            context.drawImage(image, 0, 0);
-            const grid = decodeTerrariumImageData(context.getImageData(0, 0, canvas.width, canvas.height));
-            const cache = demTileCacheRef.current;
-            cache.set(key, grid);
-            if (cache.size > 12) {
-              const oldestKey = cache.keys().next().value;
-              if (oldestKey) cache.delete(oldestKey);
-            }
-            resolve(grid);
-          } catch (error) { reject(error); }
-        };
-        image.onerror = () => reject(new Error('DEM tile lama soo dejin karin.'));
-        image.src = terrariumTileUrl(z, x, y);
-      });
-    };
+    const loadGrid = (z: number, x: number, y: number): Promise<TerrainGrid> =>
+      loadTerrariumGrid(z, x, y, demTileCacheRef.current);
 
     const render = async () => {
       const requestId = ++demRenderRequestRef.current;
@@ -2065,39 +2038,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     if (!map || !demIdentifyEnabled) return;
     let active = true;
 
-    const loadTerrainGrid = (z: number, x: number, y: number): Promise<TerrainGrid> => {
-      const key = `${z}/${x}/${y}`;
-      const cached = demTileCacheRef.current.get(key);
-      if (cached) return Promise.resolve(cached);
-
-      return new Promise((resolve, reject) => {
-        const image = new Image();
-        image.crossOrigin = 'anonymous';
-        image.decoding = 'async';
-        image.onload = () => {
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = image.naturalWidth || 256;
-            canvas.height = image.naturalHeight || 256;
-            const context = canvas.getContext('2d', { willReadFrequently: true });
-            if (!context) throw new Error('Canvas lama heli karo.');
-            context.drawImage(image, 0, 0);
-            const grid = decodeTerrariumImageData(context.getImageData(0, 0, canvas.width, canvas.height));
-            const cache = demTileCacheRef.current;
-            cache.set(key, grid);
-            if (cache.size > 12) {
-              const oldestKey = cache.keys().next().value;
-              if (oldestKey) cache.delete(oldestKey);
-            }
-            resolve(grid);
-          } catch (error) {
-            reject(error);
-          }
-        };
-        image.onerror = () => reject(new Error('DEM tile lama soo dejin karin. Hubi internet-ka ama CORS-ka xogta.'));
-        image.src = terrariumTileUrl(z, x, y);
-      });
-    };
+    const loadTerrainGrid = (z: number, x: number, y: number): Promise<TerrainGrid> =>
+      loadTerrariumGrid(z, x, y, demTileCacheRef.current);
 
     const handleIdentify = async (event: L.LeafletMouseEvent) => {
       const requestId = ++demIdentifyRequestRef.current;
