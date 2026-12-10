@@ -497,8 +497,16 @@ export async function listOfflineRegionPackages(): Promise<OfflineRegionPackageI
 }
 
 export async function listOfflineRegionPendingPackages(): Promise<OfflineRegionPackageInfo[]> {
-  return (await readOfflineRegionPackages())
+  const pending = (await readOfflineRegionPackages())
     .filter((record) => record.status !== 'complete');
+  return Promise.all(pending.map(async (record) => {
+    const stored = await getStoredPackageTileKeys(record.id);
+    return {
+      ...record,
+      downloadedTiles: stored.keys.size,
+      storedBytes: stored.bytes,
+    };
+  }));
 }
 
 export async function getOfflineRegionTile(
