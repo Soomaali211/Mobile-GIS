@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { OFFLINE_REGION_MAX_TOTAL_BYTES } from '../src/utils/offlineRegionPackageStorage';
 import {
   createOfflineRegionPlan,
   formatOfflineBytes,
@@ -63,6 +64,7 @@ assert.throws(() => createOfflineRegionPlan(
   [source],
 ), RangeError);
 assert.equal(OFFLINE_REGION_MAX_TILES, 10_000);
+assert.equal(OFFLINE_REGION_MAX_TOTAL_BYTES, 1024 * 1024 * 1024);
 assert.equal(formatOfflineBytes(1024 * 1024), '1.0 MB');
 
 console.log('Offline region package planner tests passed.');
