@@ -111,18 +111,26 @@ const saddlePairs = (values: number[]) => generateTerrainContourSegments({
   `${segment.end.x.toFixed(2)},${segment.end.y.toFixed(2)}`,
 ].sort().join('|')).sort();
 const saddleA = [
-  '0.50,0.00|1.00,0.50',
-  '0.00,0.50|0.50,1.00',
+  '0.00,0.58|0.42,1.00',
+  '0.58,0.00|1.00,0.42',
 ].sort();
 const saddleB = [
-  '0.00,0.50|0.50,0.00',
-  '0.50,1.00|1.00,0.50',
+  '0.00,0.42|0.42,0.00',
+  '0.58,1.00|1.00,0.58',
+].sort();
+const saddleC = [
+  '0.00,0.38|0.38,0.00',
+  '0.63,1.00|1.00,0.63',
+].sort();
+const saddleD = [
+  '0.00,0.63|0.38,1.00',
+  '0.63,0.00|1.00,0.38',
 ].sort();
 // Both diagonal orientations, with the interpolated cell centre above and below the contour.
 assert.deepEqual(saddlePairs([12, 0, 0, 12]), saddleA);
 assert.deepEqual(saddlePairs([0, 12, 12, 0]), saddleB);
-assert.deepEqual(saddlePairs([8, 0, 0, 8]), saddleB);
-assert.deepEqual(saddlePairs([0, 8, 8, 0]), saddleA);
+assert.deepEqual(saddlePairs([8, 0, 0, 8]), saddleC);
+assert.deepEqual(saddlePairs([0, 8, 8, 0]), saddleD);
 
 
 const noData = {
