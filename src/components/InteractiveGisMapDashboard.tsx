@@ -632,6 +632,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const demTileCacheRef = useRef<Map<string, TerrainGrid>>(new Map());
   const [demHillshadeVisible, setDemHillshadeVisible] = useState(false);
   const [demContoursVisible, setDemContoursVisible] = useState(false);
+  const [demSlopeVisible, setDemSlopeVisible] = useState(false);
+  const [demAspectVisible, setDemAspectVisible] = useState(false);
   const [demContourInterval, setDemContourInterval] = useState(20);
   const demRenderRequestRef = useRef(0);
 
@@ -1917,7 +1919,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const render = async () => {
       const requestId = ++demRenderRequestRef.current;
       overlays.clearLayers();
-      if (!demHillshadeVisible && !demContoursVisible) return;
+      if (!demHillshadeVisible && !demContoursVisible && !demSlopeVisible && !demAspectVisible) return;
       const centre = map.getCenter();
       const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
       const tile = lonLatToTerrainTilePixel(centre.lng, centre.lat, zoom);
@@ -1950,6 +1952,54 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           }
         }
 
+
+        if (demSlopeVisible || demAspectVisible) {
+          const canvas = document.createElement('canvas');
+          canvas.width = grid.width;
+          canvas.height = grid.height;
+          const context = canvas.getContext('2d');
+          if (context) {
+            const imageData = context.createImageData(grid.width, grid.height);
+            const hslToRgb = (h: number, saturation: number, lightness: number): [number, number, number] => {
+              const c = (1 - Math.abs(2 * lightness - 1)) * saturation;
+              const hp = h / 60;
+              const x = c * (1 - Math.abs((hp % 2) - 1));
+              const m = lightness - c / 2;
+              const rgb = hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x] : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
+              return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
+            };
+            for (let i = 0; i < metrics.slopeDegrees.length; i += 1) {
+              const slope = metrics.slopeDegrees[i];
+              const aspect = metrics.aspectDegrees[i];
+              const offset = i * 4;
+              if (demSlopeVisible && Number.isFinite(slope)) {
+                const t = Math.max(0, Math.min(1, slope / 60));
+                const red = Math.round(255 * Math.max(0, Math.min(1, (t - 0.45) * 2)));
+                const green = Math.round(255 * Math.max(0, Math.min(1, 1 - Math.abs(t - 0.35) * 2)));
+                const blue = Math.round(255 * Math.max(0, 1 - t * 2.5));
+                imageData.data[offset] = red;
+                imageData.data[offset + 1] = green;
+                imageData.data[offset + 2] = blue;
+                imageData.data[offset + 3] = 190;
+              } else if (demAspectVisible && Number.isFinite(aspect)) {
+                const [red, green, blue] = hslToRgb(aspect, 0.78, 0.52);
+                imageData.data[offset] = red;
+                imageData.data[offset + 1] = green;
+                imageData.data[offset + 2] = blue;
+                imageData.data[offset + 3] = 190;
+              } else {
+                imageData.data[offset + 3] = 0;
+              }
+            }
+            context.putImageData(imageData, 0, 0);
+            overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, {
+              opacity: 0.72,
+              interactive: false,
+              pane: 'demTerrainPane',
+            }));
+          }
+        }
+
         if (demContoursVisible) {
           const segments = generateTerrainContourSegments(grid, demContourInterval, 0, 250, 30000);
           for (const segment of segments) {
@@ -1975,7 +2025,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       if (scheduled) clearTimeout(scheduled);
       scheduled = setTimeout(() => { void render(); }, 180);
     };
-    if (demHillshadeVisible || demContoursVisible) void render();
+    if (demHillshadeVisible || demContoursVisible || demSlopeVisible || demAspectVisible) void render();
     map.on('moveend zoomend', scheduleRender);
     return () => {
       active = false;
@@ -1984,7 +2034,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       map.off('moveend zoomend', scheduleRender);
       map.removeLayer(overlays);
     };
-  }, [demHillshadeVisible, demContoursVisible, demContourInterval]);
+  }, [demHillshadeVisible, demContoursVisible, demSlopeVisible, demAspectVisible, demContourInterval]);
 
   // Synchronize Basemap Tile Layers (Google Satellite | Esri Satellite | OpenStreetMap | Paper PDF | Offline Vector)
   // Optional DEM identify tool: fetch one Terrarium tile on demand and keep a small RAM cache.
@@ -6078,6 +6128,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
                           <span>DEM-derived Hillshade</span>
                           <input type="checkbox" checked={demHillshadeVisible} onChange={(e) => setDemHillshadeVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>Slope (jiirada)</span>
+                          <input type="checkbox" checked={demSlopeVisible} onChange={(e) => setDemSlopeVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>Aspect (jihada jiirada)</span>
+                          <input type="checkbox" checked={demAspectVisible} onChange={(e) => setDemAspectVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
                         </label>
                         <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
                           <span>DEM Contours</span>
