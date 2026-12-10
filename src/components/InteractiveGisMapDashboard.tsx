@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
-import { loadTerrariumGrid } from '../utils/terrainTileStorage';
+import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
 import {
   ArrowDown,
   ArrowUp,
@@ -632,6 +632,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   >(null);
   const demTileCacheRef = useRef<Map<string, TerrainGrid>>(new Map());
   const [demCacheProgress, setDemCacheProgress] = useState<{ status: 'running' | 'done' | 'error'; completed: number; total: number; message?: string } | null>(null);
+  const [demCacheStats, setDemCacheStats] = useState<{ tileCount: number; bytes: number }>({ tileCount: 0, bytes: 0 });
+  const [demCacheClearing, setDemCacheClearing] = useState(false);
   const [demHillshadeVisible, setDemHillshadeVisible] = useState(false);
   const [demContoursVisible, setDemContoursVisible] = useState(false);
   const [demSlopeVisible, setDemSlopeVisible] = useState(false);
@@ -640,6 +642,26 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const demRenderRequestRef = useRef(0);
 
   const demIdentifyRequestRef = useRef(0);
+  const refreshDemCacheStats = useCallback(async () => {
+    setDemCacheStats(await getTerrariumTileCacheStats());
+  }, []);
+
+  useEffect(() => {
+    void refreshDemCacheStats();
+  }, [refreshDemCacheStats]);
+
+  const clearDemCache = useCallback(async () => {
+    setDemCacheClearing(true);
+    try {
+      await clearTerrariumTileCache();
+      demTileCacheRef.current.clear();
+      setDemCacheStats({ tileCount: 0, bytes: 0 });
+      setDemCacheProgress(null);
+    } finally {
+      setDemCacheClearing(false);
+    }
+  }, []);
+
   const cacheVisibleDemArea = useCallback(async () => {
     const map = leafletMapRef.current;
     if (!map) return;
@@ -680,6 +702,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         total: tiles.length,
         message: 'DEM tiles-ka shaashadda waa la kaydiyey; hadda offline ayaa laga akhrin karaa.',
       });
+      await refreshDemCacheStats();
     } catch (error) {
       setDemCacheProgress({
         status: 'error',
@@ -688,7 +711,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         message: error instanceof Error ? error.message : 'DEM tiles lama kaydin karin.',
       });
     }
-  }, []);
+  }, [refreshDemCacheStats]);
 
   const updateDemIdentifyEnabled = useCallback((enabled: boolean) => {
     setDemIdentifyEnabled(enabled);
@@ -6185,6 +6208,12 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                           </p>
                         )}
                         <p className="text-[9px] opacity-60">Waxay kaydisaa DEM tiles-ka aagga hadda muuqda oo keliya; kayd joogto ah oo ugu badnaan 96 MB ah ayaa la isticmaalaa.</p>
+                        <div className="flex items-center justify-between gap-2 text-[9px] opacity-75">
+                          <span>DEM cache: {demCacheStats.tileCount} tiles · {(demCacheStats.bytes / (1024 * 1024)).toFixed(1)} MB / 96 MB</span>
+                          <button type="button" onClick={() => void clearDemCache()} disabled={demCacheClearing || demCacheStats.tileCount === 0} className="underline disabled:opacity-30">
+                            {demCacheClearing ? 'Nadiifin…' : 'Nadiifi'}
+                          </button>
+                        </div>
                         <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
                           <span>DEM — Akhri joogga meesha la taabto</span>
                           <input type="checkbox" checked={demIdentifyEnabled} onChange={(e) => updateDemIdentifyEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
