@@ -2072,7 +2072,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       for (const [archiveIndex, archiveInfo] of pmtilesArchives.entries()) {
         const paneName = `pmtilesRasterPane-${archiveInfo.id}`;
         const pane = map.getPane(paneName) ?? map.createPane(paneName);
-        pane.style.zIndex = String(251 + Math.min(archiveIndex, 18));
+        pane.style.zIndex = String(269 - Math.min(archiveIndex, 18));
         let layer = pmtilesLayersRef.current.get(archiveInfo.id);
         if (!layer) {
           const archive = await openStoredPmtilesRasterArchive(archiveInfo.id);
