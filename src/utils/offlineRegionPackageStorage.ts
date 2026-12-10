@@ -150,18 +150,34 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
   const database = await openDatabase();
   if (!database) throw new Error('IndexedDB lama heli karo.');
   await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction([TILE_STORE, USAGE_STORE], 'readwrite');
+    const transaction = database.transaction([TILE_STORE, USAGE_STORE, PACKAGE_STORE], 'readwrite');
     const tileStore = transaction.objectStore(TILE_STORE);
     const usageStore = transaction.objectStore(USAGE_STORE);
+    const packageStore = transaction.objectStore(PACKAGE_STORE);
     const usageRequest = usageStore.get('totalBytes');
     const existingRequest = tileStore.get(record.key);
+    const packageRequest = packageStore.get(record.packageId);
     let usageReady = false;
     let existingReady = false;
-    let quotaError: Error | null = null;
+    let packageReady = false;
+    let writeError: Error | null = null;
     const commit = () => {
-      if (!usageReady || !existingReady || quotaError) return;
+      if (!usageReady || !existingReady || !packageReady || writeError) return;
       const usage = usageRequest.result as { key: string; bytes: number } | undefined;
       const existing = existingRequest.result as StoredPackageTile | undefined;
+      const packageInfo = packageRequest.result as OfflineRegionPackageInfo | undefined;
+      if (!packageInfo) {
+        writeError = new Error('Package-ka lama helin; tile cusub lama kaydin.');
+        transaction.abort();
+        return;
+      }
+      const packageBytes = packageInfo.storedBytes ?? 0;
+      const packageDelta = record.size - (existing?.size ?? 0);
+      if (packageBytes + packageDelta > MAX_PACKAGE_BYTES) {
+        writeError = new RangeError('Xadka dhabta ah ee 300 MB ee package-kan waa la gaaray.');
+        transaction.abort();
+        return;
+      }
       let nextBytes: number;
       try {
         nextBytes = calculateOfflinePackageStorageBytes(
@@ -170,21 +186,26 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
           existing?.size ?? 0,
         );
       } catch (error) {
-        quotaError = error instanceof Error ? error : new Error('Xadka kaydka offline-ka waa la dhaafay.');
+        writeError = error instanceof Error ? error : new Error('Xadka kaydka offline-ka waa la dhaafay.');
         transaction.abort();
         return;
       }
       usageStore.put({ key: 'totalBytes', bytes: nextBytes });
       tileStore.put(record);
+      packageStore.put({
+        ...packageInfo,
+        storedBytes: packageBytes + packageDelta,
+        downloadedTiles: (packageInfo.downloadedTiles ?? 0) + (existing ? 0 : 1),
+      });
     };
     usageRequest.onsuccess = () => { usageReady = true; commit(); };
     existingRequest.onsuccess = () => { existingReady = true; commit(); };
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(quotaError ?? transaction.error ?? new Error('Tile lama kaydin karin.'));
-    transaction.onabort = () => reject(quotaError ?? transaction.error ?? new Error('Kaydinta tile-ka waa la joojiyey.'));
+    packageRequest.onsuccess = () => { packageReady = true; commit(); };
+    transaction.oncomplete = () => { packageListCache = null; resolve(); };
+    transaction.onerror = () => reject(writeError ?? transaction.error ?? new Error('Tile lama kaydin karin.'));
+    transaction.onabort = () => reject(writeError ?? transaction.error ?? new Error('Kaydinta tile-ka waa la joojiyey.'));
   });
 }
-
 async function removePackageRecords(packageId: string): Promise<void> {
   packageListCache = null;
   const database = await openDatabase();
