@@ -69,7 +69,13 @@ function toArchiveInfo(
     throw new Error('PMTiles-kan ma aha raster PNG/JPEG/WebP/AVIF. Vector MVT lama furayo sababtoo ah app-ku wuxuu isticmaalayaa Leaflet oo keliya.');
   }
   const attribution = typeof metadataRecord.attribution === 'string'
-    ? metadataRecord.attribution
+    ? metadataRecord.attribution.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    })[character] ?? character)
     : '';
   const description = typeof metadataRecord.description === 'string'
     ? metadataRecord.description
