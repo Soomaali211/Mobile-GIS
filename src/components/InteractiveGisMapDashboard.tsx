@@ -628,6 +628,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [pmtilesImportStatus, setPmtilesImportStatus] = useState<string | null>(null);
   const [pmtilesStorageStats, setPmtilesStorageStats] = useState<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
   const [pmtilesImporting, setPmtilesImporting] = useState(false);
+  const [pmtilesArchivesLoaded, setPmtilesArchivesLoaded] = useState(false);
   const pmtilesFileInputRef = useRef<HTMLInputElement>(null);
   const pmtilesLayersRef = useRef<Map<string, L.Layer>>(new Map());
 
@@ -724,10 +725,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   }, [refreshDemCacheStats]);
 
   useEffect(() => {
+    if (!pmtilesArchivesLoaded) return;
     try {
       localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(pmtilesArchives.map((archive) => archive.id)));
     } catch {}
-  }, [pmtilesArchives]);
+  }, [pmtilesArchives, pmtilesArchivesLoaded]);
 
   const refreshPmtilesStorageStats = useCallback(async () => {
     setPmtilesStorageStats(await getPmtilesRasterArchiveStorage());
@@ -751,6 +753,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       setPmtilesStorageStats(stats);
       setPmtilesVisibility(Object.fromEntries(orderedArchives.map((archive) => [archive.id, true])));
       setPmtilesOpacity(Object.fromEntries(orderedArchives.map((archive) => [archive.id, 85])));
+      setPmtilesArchivesLoaded(true);
     });
     return () => { active = false; };
   }, []);
