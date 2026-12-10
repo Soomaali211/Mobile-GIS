@@ -52,6 +52,8 @@ export interface OfflineRegionDownloadProgress {
 }
 
 let databasePromise: Promise<IDBDatabase | null> | null = null;
+let packageListCache: OfflineRegionPackageInfo[] | null = null;
+let packageListCacheAt = 0;
 
 function openDatabase(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -116,6 +118,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 }
 
 async function writePackage(info: OfflineRegionPackageInfo): Promise<void> {
+  packageListCache = null;
   const database = await openDatabase();
   if (!database) throw new Error('IndexedDB lama heli karo; package offline ah lama kaydin karo.');
   await new Promise<void>((resolve, reject) => {
@@ -161,6 +164,7 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
 }
 
 async function removePackageRecords(packageId: string): Promise<void> {
+  packageListCache = null;
   const database = await openDatabase();
   if (!database) return;
   await new Promise<void>((resolve) => {
@@ -358,17 +362,22 @@ export async function downloadOfflineRegionPackage(
 }
 
 export async function listOfflineRegionPackages(): Promise<OfflineRegionPackageInfo[]> {
+  if (packageListCache && Date.now() - packageListCacheAt < 1500) {
+    return [...packageListCache];
+  }
   const database = await openDatabase();
   if (!database) return [];
   return new Promise((resolve) => {
     try {
       const request = database.transaction(PACKAGE_STORE, 'readonly')
         .objectStore(PACKAGE_STORE).getAll();
-      request.onsuccess = () => resolve(
-        (request.result as OfflineRegionPackageInfo[])
+      request.onsuccess = () => {
+        packageListCache = (request.result as OfflineRegionPackageInfo[])
           .filter((record) => record.status === 'complete')
-          .sort((a, b) => b.createdAt - a.createdAt),
-      );
+          .sort((a, b) => b.createdAt - a.createdAt);
+        packageListCacheAt = Date.now();
+        resolve([...packageListCache]);
+      };
       request.onerror = () => resolve([]);
     } catch {
       resolve([]);
