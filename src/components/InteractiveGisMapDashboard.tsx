@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet';
 import { leafletRasterLayer } from 'pmtiles';
 import { deletePmtilesRasterArchive, getPmtilesRasterArchiveStorage, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
-import { computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
+import { addTerrainGridNeighbourHalo, computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
 import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
 import {
   ArrowDown,
@@ -2149,29 +2149,62 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
       await Promise.all(tilesToRender.map(async ({ x, y }) => {
         try {
-          const grid = await loadGrid(zoom, x, y);
+          const centreGrid = await loadGrid(zoom, x, y);
           if (!active || requestId !== demRenderRequestRef.current) return;
+
+          // Load the 8 adjacent tiles as a one-pixel halo. Shared requests are
+          // deduplicated by the DEM loader, so adjacent visible tiles reuse them.
+          const neighbourOffsets: Array<[number, number]> = [];
+          for (let dy = -1; dy <= 1; dy += 1) {
+            for (let dx = -1; dx <= 1; dx += 1) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = x + dx;
+              const ny = y + dy;
+              if (nx >= 0 && ny >= 0 && nx < worldTileCount && ny < worldTileCount) {
+                neighbourOffsets.push([dx, dy]);
+              }
+            }
+          }
+          const neighbourResults = await Promise.all(neighbourOffsets.map(async ([dx, dy]) => {
+            try {
+              const grid = await loadGrid(zoom, x + dx, y + dy);
+              return [`${dx},${dy}`, grid] as const;
+            } catch {
+              return null;
+            }
+          }));
+          if (!active || requestId !== demRenderRequestRef.current) return;
+          const neighbourGrids = new Map<string, TerrainGrid>(
+            neighbourResults.filter((entry): entry is readonly [string, TerrainGrid] => entry !== null)
+          );
+          const grid = addTerrainGridNeighbourHalo(centreGrid, neighbourGrids);
           const nw = map.unproject(L.point(x * 256, y * 256), zoom);
           const se = map.unproject(L.point((x + 1) * 256, (y + 1) * 256), zoom);
           const bounds = L.latLngBounds(nw, se);
           const tileCentre = map.unproject(L.point((x + 0.5) * 256, (y + 0.5) * 256), zoom);
           const metresPerPixel = 40075016.686 * Math.cos(tileCentre.lat * Math.PI / 180) / (256 * worldTileCount);
           const metrics = computeHornTerrainMetrics(grid, metresPerPixel, metresPerPixel);
+          const outputSize = centreGrid.width;
+          const sourceWidth = grid.width;
 
           if (demHillshadeVisible) {
             const shade = computeHillshadeGrid(metrics, 315, 45);
             const canvas = document.createElement('canvas');
-            canvas.width = grid.width;
-            canvas.height = grid.height;
+            canvas.width = outputSize;
+            canvas.height = outputSize;
             const context = canvas.getContext('2d');
             if (context) {
-              const imageData = context.createImageData(grid.width, grid.height);
-              for (let i = 0; i < shade.length; i += 1) {
-                const value = shade[i];
-                imageData.data[i * 4] = value;
-                imageData.data[i * 4 + 1] = value;
-                imageData.data[i * 4 + 2] = value;
-                imageData.data[i * 4 + 3] = Number.isFinite(metrics.slopeDegrees[i]) ? 150 : 0;
+              const imageData = context.createImageData(outputSize, outputSize);
+              for (let row = 0; row < outputSize; row += 1) {
+                for (let column = 0; column < outputSize; column += 1) {
+                  const sourceIndex = (row + 1) * sourceWidth + column + 1;
+                  const targetIndex = row * outputSize + column;
+                  const value = shade[sourceIndex];
+                  imageData.data[targetIndex * 4] = value;
+                  imageData.data[targetIndex * 4 + 1] = value;
+                  imageData.data[targetIndex * 4 + 2] = value;
+                  imageData.data[targetIndex * 4 + 3] = Number.isFinite(metrics.slopeDegrees[sourceIndex]) ? 150 : 0;
+                }
               }
               context.putImageData(imageData, 0, 0);
               overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false, pane: 'demTerrainPane' }));
@@ -2180,11 +2213,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
           if (demSlopeVisible || demAspectVisible) {
             const canvas = document.createElement('canvas');
-            canvas.width = grid.width;
-            canvas.height = grid.height;
+            canvas.width = outputSize;
+            canvas.height = outputSize;
             const context = canvas.getContext('2d');
             if (context) {
-              const imageData = context.createImageData(grid.width, grid.height);
+              const imageData = context.createImageData(outputSize, outputSize);
               const hslToRgb = (h: number, saturation: number, lightness: number): [number, number, number] => {
                 const c = (1 - Math.abs(2 * lightness - 1)) * saturation;
                 const hp = h / 60;
@@ -2193,24 +2226,27 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                 const rgb = hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x] : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
                 return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
               };
-              for (let i = 0; i < metrics.slopeDegrees.length; i += 1) {
-                const slope = metrics.slopeDegrees[i];
-                const aspect = metrics.aspectDegrees[i];
-                const offset = i * 4;
-                if (demSlopeVisible && Number.isFinite(slope)) {
-                  const t = Math.max(0, Math.min(1, slope / 60));
-                  imageData.data[offset] = Math.round(255 * Math.max(0, Math.min(1, (t - 0.45) * 2)));
-                  imageData.data[offset + 1] = Math.round(255 * Math.max(0, Math.min(1, 1 - Math.abs(t - 0.35) * 2)));
-                  imageData.data[offset + 2] = Math.round(255 * Math.max(0, 1 - t * 2.5));
-                  imageData.data[offset + 3] = 190;
-                } else if (demAspectVisible && Number.isFinite(aspect)) {
-                  const [red, green, blue] = hslToRgb(aspect, 0.78, 0.52);
-                  imageData.data[offset] = red;
-                  imageData.data[offset + 1] = green;
-                  imageData.data[offset + 2] = blue;
-                  imageData.data[offset + 3] = 190;
-                } else {
-                  imageData.data[offset + 3] = 0;
+              for (let row = 0; row < outputSize; row += 1) {
+                for (let column = 0; column < outputSize; column += 1) {
+                  const sourceIndex = (row + 1) * sourceWidth + column + 1;
+                  const targetOffset = (row * outputSize + column) * 4;
+                  const slope = metrics.slopeDegrees[sourceIndex];
+                  const aspect = metrics.aspectDegrees[sourceIndex];
+                  if (demSlopeVisible && Number.isFinite(slope)) {
+                    const t = Math.max(0, Math.min(1, slope / 60));
+                    imageData.data[targetOffset] = Math.round(255 * Math.max(0, Math.min(1, (t - 0.45) * 2)));
+                    imageData.data[targetOffset + 1] = Math.round(255 * Math.max(0, Math.min(1, 1 - Math.abs(t - 0.35) * 2)));
+                    imageData.data[targetOffset + 2] = Math.round(255 * Math.max(0, 1 - t * 2.5));
+                    imageData.data[targetOffset + 3] = 190;
+                  } else if (demAspectVisible && Number.isFinite(aspect)) {
+                    const [red, green, blue] = hslToRgb(aspect, 0.78, 0.52);
+                    imageData.data[targetOffset] = red;
+                    imageData.data[targetOffset + 1] = green;
+                    imageData.data[targetOffset + 2] = blue;
+                    imageData.data[targetOffset + 3] = 190;
+                  } else {
+                    imageData.data[targetOffset + 3] = 0;
+                  }
                 }
               }
               context.putImageData(imageData, 0, 0);
@@ -2224,11 +2260,18 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
           if (demContoursVisible) {
             const segments = generateTerrainContourSegments(grid, demContourInterval, 0, 250, 2500);
-            if (segments.length) {
-              const paths = segments.map((segment) => [
-                map.unproject(L.point(x * 256 + segment.start.x, y * 256 + segment.start.y), zoom),
-                map.unproject(L.point(x * 256 + segment.end.x, y * 256 + segment.end.y), zoom),
+            const paths = segments
+              .filter((segment) => {
+                const midpointX = (segment.start.x + segment.end.x) / 2;
+                const midpointY = (segment.start.y + segment.end.y) / 2;
+                return midpointX >= 1 && midpointX <= outputSize + 1
+                  && midpointY >= 1 && midpointY <= outputSize + 1;
+              })
+              .map((segment) => [
+                map.unproject(L.point(x * 256 + segment.start.x - 1, y * 256 + segment.start.y - 1), zoom),
+                map.unproject(L.point(x * 256 + segment.end.x - 1, y * 256 + segment.end.y - 1), zoom),
               ] as L.LatLng[]);
+            if (paths.length) {
               overlays.addLayer(L.polyline(paths, {
                 color: '#f4d35e',
                 weight: 1,
