@@ -2259,7 +2259,35 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                 const objectUrl = URL.createObjectURL(blob);
                 image.onload = () => {
                   URL.revokeObjectURL(objectUrl);
-                  done(null, image);
+                  if (coords.z <= packageInfo.maxZoom) {
+                    done(null, image);
+                    return;
+                  }
+                  const scale = 2 ** (coords.z - packageInfo.maxZoom);
+                  const localX = coords.x - sourceTile.x * scale;
+                  const localY = coords.y - sourceTile.y * scale;
+                  const sourceWidth = image.naturalWidth / scale;
+                  const sourceHeight = image.naturalHeight / scale;
+                  const canvas = document.createElement('canvas');
+                  canvas.width = 256;
+                  canvas.height = 256;
+                  const context = canvas.getContext('2d');
+                  if (!context || sourceWidth <= 0 || sourceHeight <= 0) {
+                    done(new Error('Offline tile-ka zoom sare looma goyn karin.'), image);
+                    return;
+                  }
+                  context.drawImage(
+                    image,
+                    localX * sourceWidth,
+                    localY * sourceHeight,
+                    sourceWidth,
+                    sourceHeight,
+                    0,
+                    0,
+                    256,
+                    256,
+                  );
+                  done(null, canvas);
                 };
                 image.onerror = () => {
                   URL.revokeObjectURL(objectUrl);
