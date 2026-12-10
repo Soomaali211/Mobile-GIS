@@ -723,6 +723,12 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     }
   }, [refreshDemCacheStats]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(pmtilesArchives.map((archive) => archive.id)));
+    } catch {}
+  }, [pmtilesArchives]);
+
   const refreshPmtilesStorageStats = useCallback(async () => {
     setPmtilesStorageStats(await getPmtilesRasterArchiveStorage());
   }, []);
@@ -735,7 +741,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       try {
         const savedOrder = JSON.parse(localStorage.getItem('gis_pmtiles_archive_order') || '[]') as string[];
         if (Array.isArray(savedOrder)) {
-          const positions = new Map(savedOrder.map((id, index) => [id, index]));
+          const positions = new Map<string, number>(savedOrder.map((id, index) => [id, index] as const));
           orderedArchives = [...archives].sort((a, b) =>
             (positions.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.id) ?? Number.MAX_SAFE_INTEGER)
           );
@@ -758,8 +764,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const archive = await importPmtilesRasterArchive(file);
       setPmtilesArchives((previous) => {
         const next = [archive, ...previous.filter((item) => item.id !== archive.id)];
-        try { localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(next.map((item) => item.id))); } catch {}
-        return next;
+          return next;
       });
       setPmtilesVisibility((previous) => ({ ...previous, [archive.id]: true }));
       setPmtilesOpacity((previous) => ({ ...previous, [archive.id]: 85 }));
@@ -781,7 +786,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const next = [...previous];
       const [item] = next.splice(currentIndex, 1);
       next.splice(nextIndex, 0, item);
-      try { localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(next.map((archive) => archive.id))); } catch {}
       return next;
     });
   }, []);
@@ -790,7 +794,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     await deletePmtilesRasterArchive(archive.id);
     setPmtilesArchives((previous) => {
       const next = previous.filter((item) => item.id !== archive.id);
-      try { localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(next.map((item) => item.id))); } catch {}
       return next;
     });
     setPmtilesVisibility((previous) => {
