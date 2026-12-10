@@ -119,10 +119,10 @@ const saddleB = [
   '0.50,1.00|1.00,0.50',
 ].sort();
 // Both diagonal orientations, with the interpolated cell centre above and below the contour.
-assert.deepEqual(saddlePairs([12, 0, 12, 0]), saddleA);
-assert.deepEqual(saddlePairs([0, 12, 0, 12]), saddleB);
-assert.deepEqual(saddlePairs([8, 0, 8, 0]), saddleB);
-assert.deepEqual(saddlePairs([0, 8, 0, 8]), saddleA);
+assert.deepEqual(saddlePairs([12, 0, 0, 12]), saddleA);
+assert.deepEqual(saddlePairs([0, 12, 12, 0]), saddleB);
+assert.deepEqual(saddlePairs([8, 0, 0, 8]), saddleB);
+assert.deepEqual(saddlePairs([0, 8, 8, 0]), saddleA);
 
 
 const noData = {
