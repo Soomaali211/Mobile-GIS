@@ -700,7 +700,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         status: 'done',
         completed,
         total: tiles.length,
-        message: 'DEM tiles-ka shaashadda waa la kaydiyey; hadda offline ayaa laga akhrin karaa.',
+        message: 'DEM tiles-ka waa la soo dejiyey. Offline waxay u shaqaynayaan marka kaydka IndexedDB uu taageero oo uu aqbalo xogta; tirada kaydsan hoos ayaa lagu muujiyey.',
       });
       await refreshDemCacheStats();
     } catch (error) {
@@ -6207,7 +6207,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                               : demCacheProgress.message}
                           </p>
                         )}
-                        <p className="text-[9px] opacity-60">Waxay kaydisaa DEM tiles-ka aagga hadda muuqda oo keliya; kayd joogto ah oo ugu badnaan 96 MB ah ayaa la isticmaalaa.</p>
+                        <p className="text-[9px] opacity-60">Waxay kaydisaa DEM tiles-ka aagga hadda muuqda oo keliya. Kaydka IndexedDB wuxuu leeyahay xad 96 MB / 400 tiles; browser-ku wuxuu xadidi karaa kaydinta.</p>
+                        <p className="text-[9px] opacity-55">DEM source: AWS Terrain Tiles (Terrarium); source-specific attribution/terms apply.</p>
                         <div className="flex items-center justify-between gap-2 text-[9px] opacity-75">
                           <span>DEM cache: {demCacheStats.tileCount} tiles · {(demCacheStats.bytes / (1024 * 1024)).toFixed(1)} MB / 96 MB</span>
                           <button type="button" onClick={() => void clearDemCache()} disabled={demCacheClearing || demCacheStats.tileCount === 0} className="underline disabled:opacity-30">
