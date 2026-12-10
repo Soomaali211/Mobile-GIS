@@ -8,6 +8,7 @@ on:
     paths:
       - 'src/**'
       - 'scripts/terrain-elevation-tests.ts'
+      - 'scripts/offline-region-package-tests.ts'
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.ts'
@@ -39,6 +40,9 @@ jobs:
 
       - name: Focused terrain engine tests
         run: npm run test:terrain
+
+      - name: Offline region package planner tests
+        run: npm run test:offline
 
       - name: TypeScript validation (existing repository baseline)
         id: typecheck
