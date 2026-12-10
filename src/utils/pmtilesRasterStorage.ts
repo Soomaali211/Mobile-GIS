@@ -17,6 +17,7 @@ export interface PmtilesRasterArchiveInfo {
   tileFormat: 'png' | 'jpeg' | 'webp' | 'avif';
   attribution: string;
   description: string;
+  elevationEncoding: 'terrarium' | null;
 }
 
 interface StoredPmtilesArchive {
@@ -54,6 +55,15 @@ function getRasterFormat(tileType: number): PmtilesRasterArchiveInfo['tileFormat
   if (tileType === TileType.Webp) return 'webp';
   if (tileType === TileType.Avif) return 'avif';
   return null;
+}
+
+export function getPmtilesElevationEncoding(metadata: unknown, tileFormat: PmtilesRasterArchiveInfo['tileFormat']): 'terrarium' | null {
+  if (tileFormat !== 'png' || !metadata || typeof metadata !== 'object') return null;
+  const record = metadata as Record<string, unknown>;
+  const declared = record.encoding ?? record.tile_encoding;
+  return typeof declared === 'string' && declared.trim().toLowerCase() === 'terrarium'
+    ? 'terrarium'
+    : null;
 }
 
 function toArchiveInfo(
@@ -95,6 +105,7 @@ function toArchiveInfo(
     tileFormat,
     attribution,
     description,
+    elevationEncoding: getPmtilesElevationEncoding(metadata, tileFormat),
   };
 }
 
@@ -133,7 +144,7 @@ async function getAllStoredArchives(): Promise<StoredPmtilesArchive[]> {
 export async function listPmtilesRasterArchives(): Promise<PmtilesRasterArchiveInfo[]> {
   const records = await getAllStoredArchives();
   return records
-    .map((record) => record.info)
+    .map((record) => ({ ...record.info, elevationEncoding: record.info.elevationEncoding ?? null }))
     .sort((a, b) => b.addedAt - a.addedAt);
 }
 
@@ -269,4 +280,35 @@ export async function getPmtilesRasterArchiveStorage(): Promise<{ count: number;
     count: records.length,
     bytes: records.reduce((sum, record) => sum + record.info.size, 0),
   };
+}
+
+
+const openArchiveCache = new Map<string, PMTiles>();
+
+/** Read an explicitly Terrarium-encoded PNG tile from a stored PMTiles archive. */
+export async function getStoredPmtilesTerrariumTile(
+  id: string,
+  z: number,
+  x: number,
+  y: number,
+): Promise<Blob | null> {
+  const info = (await listPmtilesRasterArchives()).find((item) => item.id === id);
+  if (!info || info.elevationEncoding !== 'terrarium' || z < info.minZoom || z > info.maxZoom) return null;
+  const tileCount = 2 ** z;
+  if (![z, x, y].every(Number.isInteger) || z < 0 || z > 26 || x < 0 || y < 0 || x >= tileCount || y >= tileCount) return null;
+  let archive = openArchiveCache.get(id);
+  if (!archive) {
+    archive = await openStoredPmtilesRasterArchive(id) ?? undefined;
+    if (!archive) return null;
+    openArchiveCache.set(id, archive);
+    while (openArchiveCache.size > 4) {
+      const oldest = openArchiveCache.keys().next().value;
+      if (!oldest) break;
+      openArchiveCache.delete(oldest);
+    }
+  }
+  const tile = await archive.getZxy(z, x, y);
+  if (!tile?.data) return null;
+  const bytes = new Uint8Array(tile.data).buffer;
+  return new Blob([bytes], { type: 'image/png' });
 }
