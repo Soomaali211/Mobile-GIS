@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { decodeTerrariumImageData, lonLatToTerrainTilePixel, terrariumTileUrl, type TerrainGrid } from '../utils/terrainElevationEngine';
 import {
   ArrowDown,
   ArrowUp,
@@ -618,6 +619,23 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [tileOfflineFallbackNotice, setTileOfflineFallbackNotice] = useState<boolean>(false);
   const [isLoadingTiles, setIsLoadingTiles] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(17);
+
+  const [demIdentifyEnabled, setDemIdentifyEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('gis_dem_identify_enabled') === 'true'; } catch { return false; }
+  });
+  const [demIdentifyResult, setDemIdentifyResult] = useState<
+    | { status: 'loading'; lat: number; lng: number }
+    | { status: 'ready'; lat: number; lng: number; elevation: number; zoom: number }
+    | { status: 'nodata' | 'error'; lat: number; lng: number; message: string }
+    | null
+  >(null);
+  const demTileCacheRef = useRef<Map<string, TerrainGrid>>(new Map());
+  const demIdentifyRequestRef = useRef(0);
+  const updateDemIdentifyEnabled = useCallback((enabled: boolean) => {
+    setDemIdentifyEnabled(enabled);
+    setDemIdentifyResult(null);
+    try { localStorage.setItem('gis_dem_identify_enabled', String(enabled)); } catch {}
+  }, []);
 
   const unifiedMetrics = useMemo(
     () => computeUnifiedFarmMetrics(subdivisionState, subdivisionResult, currentHasMap),
@@ -1850,6 +1868,81 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   }, [getInitialCamera]);
 
   // Synchronize Basemap Tile Layers (Google Satellite | Esri Satellite | OpenStreetMap | Paper PDF | Offline Vector)
+  // Optional DEM identify tool: fetch one Terrarium tile on demand and keep a small RAM cache.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map || !demIdentifyEnabled) return;
+    let active = true;
+
+    const loadTerrainGrid = (z: number, x: number, y: number): Promise<TerrainGrid> => {
+      const key = `${z}/${x}/${y}`;
+      const cached = demTileCacheRef.current.get(key);
+      if (cached) return Promise.resolve(cached);
+
+      return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.decoding = 'async';
+        image.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            canvas.width = image.naturalWidth || 256;
+            canvas.height = image.naturalHeight || 256;
+            const context = canvas.getContext('2d', { willReadFrequently: true });
+            if (!context) throw new Error('Canvas lama heli karo.');
+            context.drawImage(image, 0, 0);
+            const grid = decodeTerrariumImageData(context.getImageData(0, 0, canvas.width, canvas.height));
+            const cache = demTileCacheRef.current;
+            cache.set(key, grid);
+            if (cache.size > 12) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey) cache.delete(oldestKey);
+            }
+            resolve(grid);
+          } catch (error) {
+            reject(error);
+          }
+        };
+        image.onerror = () => reject(new Error('DEM tile lama soo dejin karin. Hubi internet-ka ama CORS-ka xogta.'));
+        image.src = terrariumTileUrl(z, x, y);
+      });
+    };
+
+    const handleIdentify = async (event: L.LeafletMouseEvent) => {
+      const requestId = ++demIdentifyRequestRef.current;
+      const lat = event.latlng.lat;
+      const lng = event.latlng.lng;
+      setDemIdentifyResult({ status: 'loading', lat, lng });
+      try {
+        // AWS Terrarium tiles are currently used up to z15; higher map zooms reuse z15.
+        const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
+        const tile = lonLatToTerrainTilePixel(lng, lat, zoom);
+        const grid = await loadTerrainGrid(tile.z, tile.x, tile.y);
+        if (!active || requestId !== demIdentifyRequestRef.current) return;
+        const elevation = grid.elevations[tile.pixelY * grid.width + tile.pixelX];
+        if (!Number.isFinite(elevation)) {
+          setDemIdentifyResult({ status: 'nodata', lat, lng, message: 'Goobtan DEM-keedu waa NoData.' });
+        } else {
+          setDemIdentifyResult({ status: 'ready', lat, lng, elevation, zoom });
+        }
+      } catch (error) {
+        if (!active || requestId !== demIdentifyRequestRef.current) return;
+        setDemIdentifyResult({
+          status: 'error',
+          lat,
+          lng,
+          message: error instanceof Error ? error.message : 'DEM lama akhrin karin.',
+        });
+      }
+    };
+
+    map.on('click', handleIdentify);
+    return () => {
+      active = false;
+      map.off('click', handleIdentify);
+    };
+  }, [demIdentifyEnabled]);
+
   useEffect(() => {
     const map = leafletMapRef.current;
     const tileGroup = tileLayerGroupRef.current;
@@ -5860,6 +5953,23 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <input type="range" min="0" max="100" step="5" value={hillshadeOpacity} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
                       </div>
                       <p className="text-[9px] opacity-65 leading-snug">Hillshade waa muuqaalka hadhka buuraha; ma aha DEM elevation raw. Xogta waxaa bixiya Esri.</p>
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+                          <span>DEM — Akhri joogga meesha la taabto</span>
+                          <input type="checkbox" checked={demIdentifyEnabled} onChange={(e) => updateDemIdentifyEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <p className="text-[10px] opacity-70">Taabo khariidadda si aad u hesho qiyaasta joogga (mitir). Xogta Terrarium waxaa la soo dejinayaa marka loo baahdo.</p>
+                        {demIdentifyResult && (
+                          <div className="rounded-lg bg-black/10 p-2 text-[10px] space-y-1">
+                            {demIdentifyResult.status === 'loading' && <span>DEM waa la akhrinayaa…</span>}
+                            {demIdentifyResult.status === 'ready' && <>
+                              <div className="font-bold text-emerald-500">Joogga: {demIdentifyResult.elevation.toFixed(1)} m</div>
+                              <div className="tabular-nums opacity-75">{demIdentifyResult.lat.toFixed(6)}, {demIdentifyResult.lng.toFixed(6)} · DEM z{demIdentifyResult.zoom}</div>
+                            </>}
+                            {(demIdentifyResult.status === 'nodata' || demIdentifyResult.status === 'error') && <span className="text-amber-500">{demIdentifyResult.message}</span>}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-1.5">
