@@ -19,6 +19,7 @@ const MAX_CACHE_ENTRIES = 400;
 const MAX_TILE_BYTES = 2 * 1024 * 1024;
 
 let databasePromise: Promise<IDBDatabase | null> | null = null;
+let cacheGeneration = 0;
 const pendingTiles = new Map<string, Promise<TerrainGrid>>();
 
 function openDatabase(): Promise<IDBDatabase | null> {
@@ -123,6 +124,10 @@ export async function getTerrariumTileCacheStats(): Promise<{ tileCount: number;
 }
 
 export async function clearTerrariumTileCache(): Promise<void> {
+  // Invalidate in-flight fetches before clearing so a late response cannot
+  // silently repopulate a cache the user explicitly cleared.
+  cacheGeneration += 1;
+  pendingTiles.clear();
   const database = await openDatabase();
   if (!database) return;
   await new Promise<void>((resolve) => {
@@ -163,7 +168,7 @@ async function writeCachedBlob(key: string, blob: Blob): Promise<void> {
   await trimCache(database);
 }
 
-async function fetchTileBlob(z: number, x: number, y: number): Promise<Blob> {
+async function fetchTileBlob(z: number, x: number, y: number, generation: number): Promise<Blob> {
   const key = `terrarium-v1/${z}/${x}/${y}`;
   const cached = await readCachedBlob(key);
   if (cached) return cached;
@@ -182,7 +187,7 @@ async function fetchTileBlob(z: number, x: number, y: number): Promise<Blob> {
   if (!blob.type.includes('image') || blob.size > MAX_TILE_BYTES) {
     throw new Error('DEM tile-ku ma aha sawir PNG sax ah ama wuu ka weyn yahay xadka la oggol yahay.');
   }
-  await writeCachedBlob(key, blob);
+  if (generation === cacheGeneration) await writeCachedBlob(key, blob);
   return blob;
 }
 
@@ -253,18 +258,25 @@ export function loadTerrariumGrid(
   const pending = pendingTiles.get(key);
   if (pending) return pending;
 
-  const task = fetchTileBlob(z, x, y)
+  const generation = cacheGeneration;
+  let task: Promise<TerrainGrid>;
+  task = fetchTileBlob(z, x, y, generation)
     .then(decodeTileBlob)
     .then((grid) => {
-      memoryCache.set(key, grid);
-      while (memoryCache.size > 12) {
-        const oldestKey = memoryCache.keys().next().value;
-        if (!oldestKey) break;
-        memoryCache.delete(oldestKey);
+      if (generation === cacheGeneration) {
+        memoryCache.set(key, grid);
+        while (memoryCache.size > 12) {
+          const oldestKey = memoryCache.keys().next().value;
+          if (!oldestKey) break;
+          memoryCache.delete(oldestKey);
+        }
       }
       return grid;
     })
-    .finally(() => pendingTiles.delete(key));
+    .finally(() => {
+      // An older request must not remove a newer request registered after clear.
+      if (pendingTiles.get(key) === task) pendingTiles.delete(key);
+    });
 
   pendingTiles.set(key, task);
   return task;
