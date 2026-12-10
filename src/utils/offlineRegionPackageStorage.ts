@@ -13,6 +13,22 @@ const PACKAGE_STORE = 'packages';
 const TILE_STORE = 'tiles';
 const USAGE_STORE = 'usage';
 export const OFFLINE_REGION_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
+
+export function calculateOfflinePackageStorageBytes(
+  currentBytes: number,
+  incomingBytes: number,
+  replacedBytes = 0,
+): number {
+  if (![currentBytes, incomingBytes, replacedBytes].every(Number.isFinite)
+    || currentBytes < 0 || incomingBytes < 0 || replacedBytes < 0) {
+    throw new RangeError('Qiimayaasha kaydka offline-ka waa inay noqdaan tirooyin sax ah oo aan tabanayn.');
+  }
+  const nextBytes = Math.max(0, currentBytes + incomingBytes - replacedBytes);
+  if (nextBytes > OFFLINE_REGION_MAX_TOTAL_BYTES) {
+    throw new RangeError('Kaydka offline packages-ka guud wuxuu gaaray xadka 1 GB. Ka saar package hore ama yaree aagga.');
+  }
+  return nextBytes;
+}
 const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
 const MAX_TILE_BYTES = 2 * 1024 * 1024;
 const DOWNLOAD_CONCURRENCY = 4;
@@ -146,9 +162,15 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
       if (!usageReady || !existingReady || quotaError) return;
       const usage = usageRequest.result as { key: string; bytes: number } | undefined;
       const existing = existingRequest.result as StoredPackageTile | undefined;
-      const nextBytes = Math.max(0, (usage?.bytes ?? 0) + record.size - (existing?.size ?? 0));
-      if (nextBytes > OFFLINE_REGION_MAX_TOTAL_BYTES) {
-        quotaError = new RangeError('Kaydka offline packages-ka guud wuxuu gaaray xadka 1 GB. Ka saar package hore ama yaree aagga.');
+      let nextBytes: number;
+      try {
+        nextBytes = calculateOfflinePackageStorageBytes(
+          usage?.bytes ?? 0,
+          record.size,
+          existing?.size ?? 0,
+        );
+      } catch (error) {
+        quotaError = error instanceof Error ? error : new Error('Xadka kaydka offline-ka waa la dhaafay.');
         transaction.abort();
         return;
       }
