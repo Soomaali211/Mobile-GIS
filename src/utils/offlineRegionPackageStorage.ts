@@ -262,6 +262,9 @@ export async function downloadOfflineRegionPackage(
       try {
         const bytes = await fetchAndStoreTile(packageId, task.source, task.tile, options.signal);
         completedTiles += 1;
+        if (storedBytes + bytes > MAX_PACKAGE_BYTES) {
+          throw new RangeError('Xogta dhabta ah ee package-ku waxay dhaaftay xadka 300 MB.');
+        }
         storedBytes += bytes;
         options.onProgress?.({
           packageId,
