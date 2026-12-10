@@ -50,9 +50,14 @@ export function addTerrainGridNeighbourHalo(
     for (let x = -1; x <= width; x += 1) {
       const dx = x < 0 ? -1 : x >= width ? 1 : 0;
       const dy = y < 0 ? -1 : y >= height ? 1 : 0;
-      const source = dx === 0 && dy === 0 ? centre : neighbours.get(`${dx},${dy}`) ?? centre;
-      const sourceX = dx < 0 ? width - 1 : dx > 0 ? 0 : x;
-      const sourceY = dy < 0 ? height - 1 : dy > 0 ? 0 : y;
+      const neighbour = dx === 0 && dy === 0 ? centre : neighbours.get(`${dx},${dy}`);
+      const source = neighbour ?? centre;
+      const sourceX = neighbour
+        ? (dx < 0 ? width - 1 : dx > 0 ? 0 : x)
+        : (dx < 0 ? 0 : dx > 0 ? width - 1 : x);
+      const sourceY = neighbour
+        ? (dy < 0 ? height - 1 : dy > 0 ? 0 : y)
+        : (dy < 0 ? 0 : dy > 0 ? height - 1 : y);
       output[(y + 1) * outputWidth + x + 1] = source.elevations[sourceY * width + sourceX];
     }
   }
