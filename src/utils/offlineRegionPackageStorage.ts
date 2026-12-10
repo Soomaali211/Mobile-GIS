@@ -8,9 +8,11 @@ import {
 } from './offlineRegionPackageEngine';
 
 const DATABASE_NAME = 'mobile-gis-offline-regions';
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const PACKAGE_STORE = 'packages';
 const TILE_STORE = 'tiles';
+const USAGE_STORE = 'usage';
+export const OFFLINE_REGION_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
 const MAX_TILE_BYTES = 2 * 1024 * 1024;
 const DOWNLOAD_CONCURRENCY = 4;
@@ -67,6 +69,20 @@ function openDatabase(): Promise<IDBDatabase | null> {
           store.createIndex('packageId', 'packageId', { unique: false });
           store.createIndex('packageSource', ['packageId', 'sourceId'], { unique: false });
         }
+        if (!database.objectStoreNames.contains(USAGE_STORE)) {
+          const usageStore = database.createObjectStore(USAGE_STORE, { keyPath: 'key' });
+          const upgradeTransaction = request.transaction;
+          if (upgradeTransaction) {
+            const tilesRequest = upgradeTransaction.objectStore(TILE_STORE).getAll();
+            tilesRequest.onsuccess = () => {
+              const records = tilesRequest.result as StoredPackageTile[];
+              usageStore.put({
+                key: 'totalBytes',
+                bytes: records.reduce((sum, record) => sum + (record.size || record.blob?.size || 0), 0),
+              });
+            };
+          }
+        }
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => resolve(null);
@@ -115,11 +131,32 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
   const database = await openDatabase();
   if (!database) throw new Error('IndexedDB lama heli karo.');
   await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(TILE_STORE, 'readwrite');
-    transaction.objectStore(TILE_STORE).put(record);
+    const transaction = database.transaction([TILE_STORE, USAGE_STORE], 'readwrite');
+    const tileStore = transaction.objectStore(TILE_STORE);
+    const usageStore = transaction.objectStore(USAGE_STORE);
+    const usageRequest = usageStore.get('totalBytes');
+    const existingRequest = tileStore.get(record.key);
+    let usageReady = false;
+    let existingReady = false;
+    let quotaError: Error | null = null;
+    const commit = () => {
+      if (!usageReady || !existingReady || quotaError) return;
+      const usage = usageRequest.result as { key: string; bytes: number } | undefined;
+      const existing = existingRequest.result as StoredPackageTile | undefined;
+      const nextBytes = Math.max(0, (usage?.bytes ?? 0) + record.size - (existing?.size ?? 0));
+      if (nextBytes > OFFLINE_REGION_MAX_TOTAL_BYTES) {
+        quotaError = new RangeError('Kaydka offline packages-ka guud wuxuu gaaray xadka 1 GB. Ka saar package hore ama yaree aagga.');
+        transaction.abort();
+        return;
+      }
+      usageStore.put({ key: 'totalBytes', bytes: nextBytes });
+      tileStore.put(record);
+    };
+    usageRequest.onsuccess = () => { usageReady = true; commit(); };
+    existingRequest.onsuccess = () => { existingReady = true; commit(); };
     transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error ?? new Error('Tile lama kaydin karin.'));
-    transaction.onabort = () => reject(transaction.error ?? new Error('Kaydinta tile-ka waa la joojiyey.'));
+    transaction.onerror = () => reject(quotaError ?? transaction.error ?? new Error('Tile lama kaydin karin.'));
+    transaction.onabort = () => reject(quotaError ?? transaction.error ?? new Error('Kaydinta tile-ka waa la joojiyey.'));
   });
 }
 
@@ -128,16 +165,30 @@ async function removePackageRecords(packageId: string): Promise<void> {
   if (!database) return;
   await new Promise<void>((resolve) => {
     try {
-      const transaction = database.transaction([PACKAGE_STORE, TILE_STORE], 'readwrite');
+      const transaction = database.transaction([PACKAGE_STORE, TILE_STORE, USAGE_STORE], 'readwrite');
       transaction.objectStore(PACKAGE_STORE).delete(packageId);
-      const index = transaction.objectStore(TILE_STORE).index('packageId');
-      const request = index.openKeyCursor(IDBKeyRange.only(packageId));
+      const tileStore = transaction.objectStore(TILE_STORE);
+      const index = tileStore.index('packageId');
+      const request = index.openCursor(IDBKeyRange.only(packageId));
+      let removedBytes = 0;
       request.onsuccess = () => {
         const cursor = request.result;
         if (cursor) {
-          transaction.objectStore(TILE_STORE).delete(cursor.primaryKey);
+          const record = cursor.value as StoredPackageTile;
+          removedBytes += record.size || record.blob?.size || 0;
+          tileStore.delete(cursor.primaryKey);
           cursor.continue();
+          return;
         }
+        const usageStore = transaction.objectStore(USAGE_STORE);
+        const usageRequest = usageStore.get('totalBytes');
+        usageRequest.onsuccess = () => {
+          const usage = usageRequest.result as { key: string; bytes: number } | undefined;
+          usageStore.put({
+            key: 'totalBytes',
+            bytes: Math.max(0, (usage?.bytes ?? 0) - removedBytes),
+          });
+        };
       };
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => resolve();
@@ -222,6 +273,10 @@ export async function downloadOfflineRegionPackage(
 
   const database = await openDatabase();
   if (!database) throw new Error('IndexedDB lama heli karo qalabkan.');
+  const currentStorage = await getOfflineRegionPackageStorage();
+  if (currentStorage.bytes + validatedPlan.estimatedBytes > OFFLINE_REGION_MAX_TOTAL_BYTES) {
+    throw new RangeError('Qiyaasta package-kan waxay dhaafaysaa xadka kaydka offline-ka ee guud (1 GB). Ka saar package hore ama yaree aagga/zoom-ka.');
+  }
   const packageId = makeId();
   const info: OfflineRegionPackageInfo = {
     id: packageId,
@@ -349,15 +404,17 @@ export async function getOfflineRegionPackageStorage(): Promise<{ count: number;
   if (!database) return { count: 0, bytes: 0, tileCount: 0 };
   return new Promise((resolve) => {
     try {
-      const transaction = database.transaction([PACKAGE_STORE, TILE_STORE], 'readonly');
+      const transaction = database.transaction([PACKAGE_STORE, TILE_STORE, USAGE_STORE], 'readonly');
       const packagesRequest = transaction.objectStore(PACKAGE_STORE).getAll();
       const tilesRequest = transaction.objectStore(TILE_STORE).getAll();
+      const usageRequest = transaction.objectStore(USAGE_STORE).get('totalBytes');
       transaction.oncomplete = () => {
         const packages = packagesRequest.result as OfflineRegionPackageInfo[];
         const tiles = tilesRequest.result as StoredPackageTile[];
+        const usage = usageRequest.result as { key: string; bytes: number } | undefined;
         resolve({
           count: packages.filter((item) => item.status === 'complete').length,
-          bytes: tiles.reduce((sum, tile) => sum + tile.size, 0),
+          bytes: usage?.bytes ?? tiles.reduce((sum, tile) => sum + tile.size, 0),
           tileCount: tiles.length,
         });
       };
