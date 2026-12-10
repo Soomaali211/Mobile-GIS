@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { getPmtilesElevationEncoding } from '../src/utils/pmtilesRasterStorage';
 import {
+  createRasterLayerState,
+  getOrderedRasterLayers,
+  moveRasterLayer,
+  updateRasterLayerPreference,
+  type RasterLayerDefinition,
+} from '../src/utils/rasterLayerManager';
+import {
   computeHillshadeGrid,
   addTerrainGridNeighbourHalo,
   computeHornTerrainMetrics,
@@ -147,5 +154,59 @@ const noData = {
 };
 const noDataMetrics = computeHornTerrainMetrics(noData, 10, 10);
 assert.ok(Number.isNaN(noDataMetrics.slopeDegrees[center]));
+
+
+const rasterDefinitions: RasterLayerDefinition[] = [
+  { id: 'topographic', name: 'Topographic', kind: 'basemap-overlay', defaultOpacity: 55, defaultBlendMode: 'multiply' },
+  { id: 'hillshade', name: 'Hillshade', kind: 'basemap-overlay', defaultOpacity: 70, defaultVisible: false },
+  { id: 'archive-a', name: 'Offline archive', kind: 'pmtiles' },
+];
+const rasterDefaults = createRasterLayerState(rasterDefinitions);
+assert.deepEqual(rasterDefaults.order, ['topographic', 'hillshade', 'archive-a']);
+assert.equal(rasterDefaults.preferences.topographic.opacity, 55);
+assert.equal(rasterDefaults.preferences.topographic.blendMode, 'multiply');
+assert.equal(rasterDefaults.preferences.hillshade.visible, false);
+
+const restoredRasterState = createRasterLayerState(rasterDefinitions, {
+  order: ['archive-a', 'unknown', 'topographic', 'archive-a'],
+  preferences: {
+    topographic: { visible: false, opacity: 130, blendMode: 'screen' },
+    hillshade: { visible: true, opacity: -20, blendMode: 'not-a-mode' as never },
+    removedLayer: { visible: true, opacity: 20, blendMode: 'normal' },
+  },
+});
+assert.deepEqual(restoredRasterState.order, ['archive-a', 'topographic', 'hillshade']);
+assert.equal(restoredRasterState.preferences.topographic.visible, false);
+assert.equal(restoredRasterState.preferences.topographic.opacity, 100);
+assert.equal(restoredRasterState.preferences.topographic.blendMode, 'screen');
+assert.equal(restoredRasterState.preferences.hillshade.opacity, 0);
+assert.equal(restoredRasterState.preferences.hillshade.blendMode, 'normal');
+assert.equal(restoredRasterState.preferences.removedLayer, undefined);
+
+const movedRasterState = moveRasterLayer(restoredRasterState, 'hillshade', 'up');
+assert.deepEqual(movedRasterState.order, ['archive-a', 'hillshade', 'topographic']);
+assert.deepEqual(moveRasterLayer(movedRasterState, 'archive-a', 'up').order, movedRasterState.order);
+assert.equal(moveRasterLayer(movedRasterState, 'missing', 'down'), movedRasterState);
+
+const styledRasterState = updateRasterLayerPreference(movedRasterState, 'topographic', {
+  visible: true,
+  opacity: 35,
+  blendMode: 'soft-light',
+});
+assert.deepEqual(styledRasterState.preferences.topographic, {
+  visible: true,
+  opacity: 35,
+  blendMode: 'soft-light',
+});
+assert.equal(updateRasterLayerPreference(styledRasterState, 'topographic', { opacity: Number.NaN }), styledRasterState);
+assert.equal(updateRasterLayerPreference(styledRasterState, 'missing', { visible: false }), styledRasterState);
+assert.deepEqual(
+  getOrderedRasterLayers(rasterDefinitions, movedRasterState).map((layer) => layer.id),
+  ['archive-a', 'hillshade', 'topographic'],
+);
+assert.throws(() => createRasterLayerState([
+  { id: 'duplicate', name: 'A', kind: 'pmtiles' },
+  { id: 'duplicate', name: 'B', kind: 'offline-region' },
+]), TypeError);
 
 console.log('Terrain elevation engine tests passed.');
