@@ -672,6 +672,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [offlineRegionSourceIds, setOfflineRegionSourceIds] = useState<string[]>(['dem-terrarium', 'opentopomap']);
   const [offlineRegionPlan, setOfflineRegionPlan] = useState<OfflineRegionPlan | null>(null);
   const [offlineRegionPackages, setOfflineRegionPackages] = useState<OfflineRegionPackageInfo[]>([]);
+  const [offlineRegionVisibility, setOfflineRegionVisibility] = useState<Record<string, boolean>>({});
+  const offlineRegionLayersRef = useRef<Map<string, L.Layer>>(new Map());
   const [offlineRegionStorage, setOfflineRegionStorage] = useState({ count: 0, bytes: 0, tileCount: 0 });
   const [offlineRegionProgress, setOfflineRegionProgress] = useState<OfflineRegionDownloadProgress | null>(null);
   const [offlineRegionStatus, setOfflineRegionStatus] = useState<string | null>(null);
@@ -759,6 +761,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const refreshOfflineRegionPackages = useCallback(async () => {
     const [packages, storage] = await Promise.all([listOfflineRegionPackages(), getOfflineRegionPackageStorage()]);
     setOfflineRegionPackages(packages);
+    setOfflineRegionVisibility((previous) => Object.fromEntries(
+      packages.map((item) => [item.id, previous[item.id] ?? true]),
+    ));
     setOfflineRegionStorage(storage);
   }, []);
 
@@ -2196,6 +2201,93 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     });
     return () => { active = false; };
   }, [pmtilesArchives, pmtilesVisibility, pmtilesOpacity, activeCaseId]);
+
+  // Display completed imagery packages as native Leaflet GridLayers.
+  // DEM packages are consumed by terrainTileStorage instead of being drawn as raw RGB.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const wantedLayerKeys = new Set<string>();
+
+    offlineRegionPackages.forEach((packageInfo) => {
+      packageInfo.sources.forEach((source, sourceIndex) => {
+        if (source.id === 'dem-terrarium') return;
+        const layerKey = `${packageInfo.id}/${source.id}`;
+        wantedLayerKeys.add(layerKey);
+        const paneName = `offline-region-${packageInfo.id}-${source.id}`;
+        const pane = map.getPane(paneName) ?? map.createPane(paneName);
+        pane.style.zIndex = String(280 + Math.min(sourceIndex, 10));
+
+        let layer = offlineRegionLayersRef.current.get(layerKey);
+        if (!layer) {
+          const gridLayer = L.gridLayer({
+            pane: paneName,
+            tileSize: 256,
+            minZoom: packageInfo.minZoom,
+            maxZoom: 22,
+            bounds: L.latLngBounds(
+              [packageInfo.bounds.south, packageInfo.bounds.west],
+              [packageInfo.bounds.north, packageInfo.bounds.east],
+            ),
+            attribution: source.attribution,
+          });
+          const customLayer = gridLayer as L.GridLayer & {
+            createTile: (
+              coords: L.Coords,
+              done: (error?: Error | null, tile?: HTMLElement) => void,
+            ) => HTMLElement;
+          };
+          customLayer.createTile = (coords, done) => {
+            const image = document.createElement('img');
+            image.alt = '';
+            image.setAttribute('role', 'presentation');
+            image.decoding = 'async';
+            const sourceZoom = Math.min(coords.z, packageInfo.maxZoom);
+            const scale = 2 ** (coords.z - sourceZoom);
+            const sourceTile = {
+              z: sourceZoom,
+              x: Math.floor(coords.x / scale),
+              y: Math.floor(coords.y / scale),
+            };
+            void getOfflineRegionTile(packageInfo.id, source.id, sourceTile)
+              .then((blob) => {
+                if (!blob) {
+                  done(null, image);
+                  return;
+                }
+                const objectUrl = URL.createObjectURL(blob);
+                image.onload = () => {
+                  URL.revokeObjectURL(objectUrl);
+                  done(null, image);
+                };
+                image.onerror = () => {
+                  URL.revokeObjectURL(objectUrl);
+                  done(new Error('Offline tile sawir ahaan looma akhrin karin.'), image);
+                };
+                image.src = objectUrl;
+              })
+              .catch((error) => done(error instanceof Error ? error : new Error('Offline tile lama akhrin karin.'), image));
+            return image;
+          };
+          layer = customLayer;
+          offlineRegionLayersRef.current.set(layerKey, layer);
+        }
+
+        if (offlineRegionVisibility[packageInfo.id] !== false) {
+          if (!map.hasLayer(layer)) map.addLayer(layer);
+        } else if (map.hasLayer(layer)) {
+          map.removeLayer(layer);
+        }
+      });
+    });
+
+    for (const [layerKey, layer] of offlineRegionLayersRef.current.entries()) {
+      if (!wantedLayerKeys.has(layerKey)) {
+        if (map.hasLayer(layer)) map.removeLayer(layer);
+        offlineRegionLayersRef.current.delete(layerKey);
+      }
+    }
+  }, [offlineRegionPackages, offlineRegionVisibility, activeCaseId]);
 
   // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
   useEffect(() => {
@@ -6556,7 +6648,10 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <p className="text-[9px] opacity-60">Kaydka: {offlineRegionStorage.count} package · {formatOfflineBytes(offlineRegionStorage.bytes)} · {offlineRegionStorage.tileCount.toLocaleString()} tiles. Xadka package kasta: 300 MB / 10,000 tiles.</p>
                         {offlineRegionPackages.map((item) => (
                           <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-current/10 p-2 text-[9px]">
-                            <div className="min-w-0"><div className="truncate font-semibold">{item.name}</div><div className="opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</div></div>
+                            <label className="flex min-w-0 items-center gap-2">
+                              <input type="checkbox" checked={offlineRegionVisibility[item.id] !== false} onChange={(e) => setOfflineRegionVisibility((previous) => ({ ...previous, [item.id]: e.target.checked }))} className="h-3.5 w-3.5 accent-[#22C55E]" />
+                              <span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</span></span>
+                            </label>
                             <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
                           </div>
                         ))}
