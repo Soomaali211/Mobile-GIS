@@ -265,6 +265,7 @@ export async function deletePmtilesRasterArchive(id: string): Promise<void> {
     try {
       const transaction = database.transaction(STORE_NAME, 'readwrite');
       transaction.objectStore(STORE_NAME).delete(id);
+      openArchiveCache.delete(id);
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => resolve();
       transaction.onabort = () => resolve();
@@ -283,7 +284,7 @@ export async function getPmtilesRasterArchiveStorage(): Promise<{ count: number;
 }
 
 
-const openArchiveCache = new Map<string, PMTiles>();
+const openArchiveCache = new Map<string, { archive: PMTiles; info: PmtilesRasterArchiveInfo }>();
 
 /** Read an explicitly Terrarium-encoded PNG tile from a stored PMTiles archive. */
 export async function getStoredPmtilesTerrariumTile(
@@ -292,24 +293,26 @@ export async function getStoredPmtilesTerrariumTile(
   x: number,
   y: number,
 ): Promise<Blob | null> {
-  const record = await getStoredArchive(id);
-  const info = record?.info;
-  if (!info || info.elevationEncoding !== 'terrarium' || z < info.minZoom || z > info.maxZoom) return null;
-  const tileCount = 2 ** z;
-  if (![z, x, y].every(Number.isInteger) || z < 0 || z > 26 || x < 0 || y < 0 || x >= tileCount || y >= tileCount) return null;
-  let archive = openArchiveCache.get(id);
-  if (!archive) {
-    archive = await openStoredPmtilesRasterArchive(id) ?? undefined;
+  let cached = openArchiveCache.get(id);
+  if (!cached) {
+    const record = await getStoredArchive(id);
+    if (!record) return null;
+    const archive = await openStoredPmtilesRasterArchive(id);
     if (!archive) return null;
-    openArchiveCache.set(id, archive);
+    cached = { archive, info: record.info };
+    openArchiveCache.set(id, cached);
     while (openArchiveCache.size > 4) {
       const oldest = openArchiveCache.keys().next().value;
       if (!oldest) break;
       openArchiveCache.delete(oldest);
     }
   }
+  const info = cached.info;
+  if (info.elevationEncoding !== 'terrarium' || z < info.minZoom || z > info.maxZoom) return null;
+  const tileCount = 2 ** z;
+  if (![z, x, y].every(Number.isInteger) || z < 0 || z > 26 || x < 0 || y < 0 || x >= tileCount || y >= tileCount) return null;
   try {
-    const tile = await archive.getZxy(z, x, y);
+    const tile = await cached.archive.getZxy(z, x, y);
     if (!tile?.data) return null;
     const bytes = new Uint8Array(tile.data).buffer;
     return new Blob([bytes], { type: 'image/png' });
