@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { decodeTerrariumImageData, lonLatToTerrainTilePixel, terrariumTileUrl, type TerrainGrid } from '../utils/terrainElevationEngine';
+import { computeHillshadeGrid, computeHornTerrainMetrics, decodeTerrariumImageData, generateTerrainContourSegments, lonLatToTerrainTilePixel, terrariumTileUrl, type TerrainGrid } from '../utils/terrainElevationEngine';
 import {
   ArrowDown,
   ArrowUp,
@@ -630,6 +630,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     | null
   >(null);
   const demTileCacheRef = useRef<Map<string, TerrainGrid>>(new Map());
+  const [demHillshadeVisible, setDemHillshadeVisible] = useState(false);
+  const [demContoursVisible, setDemContoursVisible] = useState(false);
+  const [demContourInterval, setDemContourInterval] = useState(20);
+  const demRenderRequestRef = useRef(0);
+
   const demIdentifyRequestRef = useRef(0);
   const updateDemIdentifyEnabled = useCallback((enabled: boolean) => {
     setDemIdentifyEnabled(enabled);
@@ -1866,6 +1871,117 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       userLocationMarkerRef.current = null;
     };
   }, [getInitialCamera]);
+
+
+  // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const overlays = L.layerGroup().addTo(map);
+    let active = true;
+    let scheduled: ReturnType<typeof setTimeout> | null = null;
+
+    const loadGrid = (z: number, x: number, y: number): Promise<TerrainGrid> => {
+      const key = `${z}/${x}/${y}`;
+      const cached = demTileCacheRef.current.get(key);
+      if (cached) return Promise.resolve(cached);
+      return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.decoding = 'async';
+        image.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            canvas.width = image.naturalWidth || 256;
+            canvas.height = image.naturalHeight || 256;
+            const context = canvas.getContext('2d', { willReadFrequently: true });
+            if (!context) throw new Error('Canvas lama heli karo.');
+            context.drawImage(image, 0, 0);
+            const grid = decodeTerrariumImageData(context.getImageData(0, 0, canvas.width, canvas.height));
+            const cache = demTileCacheRef.current;
+            cache.set(key, grid);
+            if (cache.size > 12) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey) cache.delete(oldestKey);
+            }
+            resolve(grid);
+          } catch (error) { reject(error); }
+        };
+        image.onerror = () => reject(new Error('DEM tile lama soo dejin karin.'));
+        image.src = terrariumTileUrl(z, x, y);
+      });
+    };
+
+    const render = async () => {
+      const requestId = ++demRenderRequestRef.current;
+      overlays.clearLayers();
+      if (!demHillshadeVisible && !demContoursVisible) return;
+      const centre = map.getCenter();
+      const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
+      const tile = lonLatToTerrainTilePixel(centre.lng, centre.lat, zoom);
+      try {
+        const grid = await loadGrid(tile.z, tile.x, tile.y);
+        if (!active || requestId !== demRenderRequestRef.current) return;
+        const nw = map.unproject(L.point(tile.x * 256, tile.y * 256), zoom);
+        const se = map.unproject(L.point((tile.x + 1) * 256, (tile.y + 1) * 256), zoom);
+        const bounds = L.latLngBounds(nw, se);
+        const metresPerPixel = 40075016.686 * Math.cos(centre.lat * Math.PI / 180) / (256 * (2 ** zoom));
+        const metrics = computeHornTerrainMetrics(grid, metresPerPixel, metresPerPixel);
+
+        if (demHillshadeVisible) {
+          const shade = computeHillshadeGrid(metrics, 315, 45);
+          const canvas = document.createElement('canvas');
+          canvas.width = grid.width;
+          canvas.height = grid.height;
+          const context = canvas.getContext('2d');
+          if (context) {
+            const imageData = context.createImageData(grid.width, grid.height);
+            for (let i = 0; i < shade.length; i += 1) {
+              const value = shade[i];
+              imageData.data[i * 4] = value;
+              imageData.data[i * 4 + 1] = value;
+              imageData.data[i * 4 + 2] = value;
+              imageData.data[i * 4 + 3] = Number.isFinite(metrics.slopeDegrees[i]) ? 150 : 0;
+            }
+            context.putImageData(imageData, 0, 0);
+            overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false }));
+          }
+        }
+
+        if (demContoursVisible) {
+          const segments = generateTerrainContourSegments(grid, demContourInterval, 0, 250, 30000);
+          for (const segment of segments) {
+            const start = map.unproject(L.point(tile.x * 256 + segment.start.x, tile.y * 256 + segment.start.y), zoom);
+            const end = map.unproject(L.point(tile.x * 256 + segment.end.x, tile.y * 256 + segment.end.y), zoom);
+            overlays.addLayer(L.polyline([start, end], {
+              color: '#f4d35e',
+              weight: 1,
+              opacity: 0.85,
+              interactive: false,
+            }));
+          }
+        }
+      } catch (error) {
+        if (active && requestId === demRenderRequestRef.current) {
+          console.warn('DEM terrain overlay unavailable:', error);
+        }
+      }
+    };
+
+    const scheduleRender = () => {
+      if (scheduled) clearTimeout(scheduled);
+      scheduled = setTimeout(() => { void render(); }, 180);
+    };
+    if (demHillshadeVisible || demContoursVisible) void render();
+    map.on('moveend zoomend', scheduleRender);
+    return () => {
+      active = false;
+      demRenderRequestRef.current += 1;
+      if (scheduled) clearTimeout(scheduled);
+      map.off('moveend zoomend', scheduleRender);
+      map.removeLayer(overlays);
+    };
+  }, [demHillshadeVisible, demContoursVisible, demContourInterval]);
 
   // Synchronize Basemap Tile Layers (Google Satellite | Esri Satellite | OpenStreetMap | Paper PDF | Offline Vector)
   // Optional DEM identify tool: fetch one Terrarium tile on demand and keep a small RAM cache.
@@ -5953,6 +6069,27 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <input type="range" min="0" max="100" step="5" value={hillshadeOpacity} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
                       </div>
                       <p className="text-[9px] opacity-65 leading-snug">Hillshade waa muuqaalka hadhka buuraha; ma aha DEM elevation raw. Xogta waxaa bixiya Esri.</p>
+
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <div className="text-[10px] font-bold opacity-75">DEM terrain layers</div>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>DEM-derived Hillshade</span>
+                          <input type="checkbox" checked={demHillshadeVisible} onChange={(e) => setDemHillshadeVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>DEM Contours</span>
+                          <input type="checkbox" checked={demContoursVisible} onChange={(e) => setDemContoursVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        {demContoursVisible && (
+                          <label className="flex items-center justify-between gap-2 text-[10px]">
+                            <span>Contour interval (m)</span>
+                            <select value={demContourInterval} onChange={(e) => setDemContourInterval(Number(e.target.value))} className="rounded bg-black/10 px-2 py-1">
+                              <option value={5}>5 m</option><option value={10}>10 m</option><option value={20}>20 m</option><option value={50}>50 m</option><option value={100}>100 m</option>
+                            </select>
+                          </label>
+                        )}
+                        <p className="text-[9px] opacity-65">Lakabyadani waxay ku salaysan yihiin DEM tile-ka xarunta khariidadda; u dhaqaaji map-ka si loo cusboonaysiiyo.</p>
+                      </div>
                       <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
                         <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
                           <span>DEM — Akhri joogga meesha la taabto</span>
