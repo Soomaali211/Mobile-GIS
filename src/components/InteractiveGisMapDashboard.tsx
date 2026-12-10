@@ -6131,11 +6131,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         </label>
                         <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
                           <span>Slope (jiirada)</span>
-                          <input type="checkbox" checked={demSlopeVisible} onChange={(e) => setDemSlopeVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                          <input type="checkbox" checked={demSlopeVisible} onChange={(e) => { setDemSlopeVisible(e.target.checked); if (e.target.checked) setDemAspectVisible(false); }} className="w-3.5 h-3.5 accent-[#22C55E]" />
                         </label>
                         <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
                           <span>Aspect (jihada jiirada)</span>
-                          <input type="checkbox" checked={demAspectVisible} onChange={(e) => setDemAspectVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                          <input type="checkbox" checked={demAspectVisible} onChange={(e) => { setDemAspectVisible(e.target.checked); if (e.target.checked) setDemSlopeVisible(false); }} className="w-3.5 h-3.5 accent-[#22C55E]" />
                         </label>
                         <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
                           <span>DEM Contours</span>
