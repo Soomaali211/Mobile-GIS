@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   calculateOfflinePackageStorageBytes,
+  calculateOfflinePackageTileWrite,
   OFFLINE_REGION_MAX_TOTAL_BYTES,
 } from '../src/utils/offlineRegionPackageStorage';
 import {
@@ -66,6 +67,12 @@ assert.throws(() => createOfflineRegionPlan(
   18,
   [source],
 ), RangeError);
+assert.equal(calculateOfflinePackageTileWrite(100, 50), 150);
+assert.equal(calculateOfflinePackageTileWrite(100, 50, 25), 125);
+assert.equal(calculateOfflinePackageTileWrite(100, 0, 150), 0);
+assert.equal(calculateOfflinePackageTileWrite(300 * 1024 * 1024 - 1024, 1024), 300 * 1024 * 1024);
+assert.throws(() => calculateOfflinePackageTileWrite(300 * 1024 * 1024, 1), RangeError);
+assert.throws(() => calculateOfflinePackageTileWrite(-1, 1), RangeError);
 assert.equal(OFFLINE_REGION_MAX_TILES, 10_000);
 assert.equal(OFFLINE_REGION_MAX_TOTAL_BYTES, 1024 * 1024 * 1024);
 assert.equal(calculateOfflinePackageStorageBytes(900, 100, 0), 1000);
