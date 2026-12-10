@@ -182,9 +182,24 @@ export async function importPmtilesRasterArchive(file: File): Promise<PmtilesRas
   return info;
 }
 
+async function getStoredArchive(id: string): Promise<StoredPmtilesArchive | null> {
+  const database = await openDatabase();
+  if (!database) return null;
+  return new Promise((resolve) => {
+    try {
+      const transaction = database.transaction(STORE_NAME, 'readonly');
+      const request = transaction.objectStore(STORE_NAME).get(id);
+      request.onsuccess = () => resolve((request.result as StoredPmtilesArchive | undefined) ?? null);
+      request.onerror = () => resolve(null);
+      transaction.onabort = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 export async function openStoredPmtilesRasterArchive(id: string): Promise<PMTiles | null> {
-  const records = await getAllStoredArchives();
-  const record = records.find((item) => item.info.id === id);
+  const record = await getStoredArchive(id);
   if (!record) return null;
   const file = new File([record.blob], record.info.name, { type: 'application/vnd.pmtiles' });
   return new PMTiles(new FileSource(file));
