@@ -5,6 +5,20 @@ import { deletePmtilesRasterArchive, getPmtilesRasterArchiveStorage, importPmtil
 import { addTerrainGridNeighbourHalo, computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
 import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
 import {
+  createOfflineRegionPlan,
+  formatOfflineBytes,
+  type OfflineRegionPlan,
+  type OfflineTileSource,
+} from '../utils/offlineRegionPackageEngine';
+import {
+  deleteOfflineRegionPackage,
+  downloadOfflineRegionPackage,
+  getOfflineRegionPackageStorage,
+  listOfflineRegionPackages,
+  type OfflineRegionDownloadProgress,
+  type OfflineRegionPackageInfo,
+} from '../utils/offlineRegionPackageStorage';
+import {
   ArrowDown,
   ArrowUp,
   Check,
@@ -135,6 +149,13 @@ export type BasemapMode =
 type HillshadeBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten';
 type RasterOverlayKey = 'topographic' | 'hillshade';
 const DEFAULT_RASTER_OVERLAY_ORDER: RasterOverlayKey[] = ['topographic', 'hillshade'];
+
+const OFFLINE_REGION_TILE_SOURCES: OfflineTileSource[] = [
+  { id: 'dem-terrarium', name: 'DEM (Terrarium)', urlTemplate: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', attribution: 'AWS Terrain Tiles (Terrarium); source terms apply.', estimatedTileBytes: 28_000 },
+  { id: 'opentopomap', name: 'Topographic (OpenTopoMap)', urlTemplate: 'https://tile.opentopomap.org/{z}/{x}/{y}.png', attribution: 'Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA).', estimatedTileBytes: 35_000 },
+  { id: 'esri-hillshade', name: 'Hillshade (Esri)', urlTemplate: 'https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', attribution: 'Sources: Esri and the GIS User Community.', estimatedTileBytes: 24_000 },
+  { id: 'esri-imagery', name: 'Satellite imagery (Esri)', urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attribution: 'Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community.', estimatedTileBytes: 55_000 },
+];
 export type MapCartographicStyle = 'nashqad' | 'layout11' | 'heerarka' | 'inheritance';
 export type MapQuickPlotFilter =
   | 'all'
@@ -645,6 +666,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [demCacheProgress, setDemCacheProgress] = useState<{ status: 'running' | 'done' | 'error'; completed: number; total: number; message?: string } | null>(null);
   const [demCacheStats, setDemCacheStats] = useState<{ tileCount: number; bytes: number }>({ tileCount: 0, bytes: 0 });
   const [demCacheClearing, setDemCacheClearing] = useState(false);
+  const [offlineRegionName, setOfflineRegionName] = useState('Aagga cusub');
+  const [offlineRegionMinZoom, setOfflineRegionMinZoom] = useState(10);
+  const [offlineRegionMaxZoom, setOfflineRegionMaxZoom] = useState(13);
+  const [offlineRegionSourceIds, setOfflineRegionSourceIds] = useState<string[]>(['dem-terrarium', 'opentopomap']);
+  const [offlineRegionPlan, setOfflineRegionPlan] = useState<OfflineRegionPlan | null>(null);
+  const [offlineRegionPackages, setOfflineRegionPackages] = useState<OfflineRegionPackageInfo[]>([]);
+  const [offlineRegionStorage, setOfflineRegionStorage] = useState({ count: 0, bytes: 0, tileCount: 0 });
+  const [offlineRegionProgress, setOfflineRegionProgress] = useState<OfflineRegionDownloadProgress | null>(null);
+  const [offlineRegionStatus, setOfflineRegionStatus] = useState<string | null>(null);
+  const [offlineRegionBusy, setOfflineRegionBusy] = useState(false);
+  const offlineRegionAbortRef = useRef<AbortController | null>(null);
   const [demHillshadeVisible, setDemHillshadeVisible] = useState(false);
   const [demContoursVisible, setDemContoursVisible] = useState(false);
   const [demSlopeVisible, setDemSlopeVisible] = useState(false);
@@ -723,6 +755,63 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       });
     }
   }, [refreshDemCacheStats]);
+
+  const refreshOfflineRegionPackages = useCallback(async () => {
+    const [packages, storage] = await Promise.all([listOfflineRegionPackages(), getOfflineRegionPackageStorage()]);
+    setOfflineRegionPackages(packages);
+    setOfflineRegionStorage(storage);
+  }, []);
+
+  useEffect(() => { void refreshOfflineRegionPackages(); }, [refreshOfflineRegionPackages]);
+
+  const prepareOfflineRegionPlan = useCallback(() => {
+    const map = leafletMapRef.current;
+    if (!map) { setOfflineRegionStatus('Khariidaddu wali diyaar ma aha.'); return; }
+    const bounds = map.getBounds();
+    const selectedSources = OFFLINE_REGION_TILE_SOURCES.filter((source) => offlineRegionSourceIds.includes(source.id));
+    try {
+      const plan = createOfflineRegionPlan({
+        west: bounds.getWest(), south: bounds.getSouth(), east: bounds.getEast(), north: bounds.getNorth(),
+      }, offlineRegionMinZoom, offlineRegionMaxZoom, selectedSources);
+      setOfflineRegionPlan(plan);
+      setOfflineRegionStatus(null);
+    } catch (error) {
+      setOfflineRegionPlan(null);
+      setOfflineRegionStatus(error instanceof Error ? error.message : 'Qorshaha offline lama xisaabin karin.');
+    }
+  }, [offlineRegionSourceIds, offlineRegionMinZoom, offlineRegionMaxZoom]);
+
+  const startOfflineRegionDownload = useCallback(async () => {
+    if (!offlineRegionPlan || offlineRegionBusy) return;
+    const controller = new AbortController();
+    offlineRegionAbortRef.current = controller;
+    setOfflineRegionBusy(true);
+    setOfflineRegionProgress({ packageId: '', completedTiles: 0, totalTiles: offlineRegionPlan.totalTiles, storedBytes: 0, currentSource: '' });
+    setOfflineRegionStatus('Soo dejinta package-ka ayaa bilaabatay…');
+    try {
+      const completed = await downloadOfflineRegionPackage(offlineRegionName, offlineRegionPlan, {
+        signal: controller.signal,
+        onProgress: (progress) => setOfflineRegionProgress(progress),
+      });
+      setOfflineRegionStatus(`Package-ka “${completed.name}” waa la kaydiyey.`);
+      setOfflineRegionPlan(null);
+      await refreshOfflineRegionPackages();
+    } catch (error) {
+      setOfflineRegionStatus(error instanceof Error ? error.message : 'Package-ka lama soo dejin karin.');
+      await refreshOfflineRegionPackages();
+    } finally {
+      offlineRegionAbortRef.current = null;
+      setOfflineRegionBusy(false);
+    }
+  }, [offlineRegionPlan, offlineRegionBusy, offlineRegionName, refreshOfflineRegionPackages]);
+
+  const cancelOfflineRegionDownload = useCallback(() => { offlineRegionAbortRef.current?.abort(); }, []);
+
+  const removeOfflineRegionPackage = useCallback(async (packageInfo: OfflineRegionPackageInfo) => {
+    await deleteOfflineRegionPackage(packageInfo.id);
+    setOfflineRegionStatus(`Package-ka “${packageInfo.name}” waa laga saaray.`);
+    await refreshOfflineRegionPackages();
+  }, [refreshOfflineRegionPackages]);
 
   useEffect(() => {
     if (!pmtilesArchivesLoaded) return;
@@ -6415,6 +6504,63 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                           </div>
                         ))}
                         <div className="text-[9px] opacity-50">PMTiles: raster archives waxaa lagu kaydiyaa qalabka (IndexedDB); xadka hal archive waa 512 MB.</div>
+                      </div>
+
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <div className="text-[10px] font-bold opacity-75">Offline Region Packages</div>
+                        <p className="text-[9px] opacity-65">Kaydi aagga khariidadda hadda muuqda, zoom-yada iyo layers-ka aad doorato.</p>
+                        <label className="block space-y-1 text-[10px]"><span>Magaca package-ka</span>
+                          <input value={offlineRegionName} onChange={(e) => setOfflineRegionName(e.target.value)} disabled={offlineRegionBusy} className={`w-full rounded-md border px-2 py-1.5 ${isPaperMode ? 'bg-white border-slate-300 text-slate-900' : 'bg-[#0F1B2D] border-[#243449] text-white'}`} />
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-1 text-[10px]"><span>Zoom min</span>
+                            <select value={offlineRegionMinZoom} disabled={offlineRegionBusy} onChange={(e) => { setOfflineRegionMinZoom(Number(e.target.value)); setOfflineRegionPlan(null); }} className="w-full rounded-md border border-current/20 bg-transparent px-2 py-1.5">
+                              {Array.from({ length: 19 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+                            </select>
+                          </label>
+                          <label className="space-y-1 text-[10px]"><span>Zoom max</span>
+                            <select value={offlineRegionMaxZoom} disabled={offlineRegionBusy} onChange={(e) => { setOfflineRegionMaxZoom(Number(e.target.value)); setOfflineRegionPlan(null); }} className="w-full rounded-md border border-current/20 bg-transparent px-2 py-1.5">
+                              {Array.from({ length: 19 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="space-y-1.5">
+                          {OFFLINE_REGION_TILE_SOURCES.map((source) => (
+                            <label key={source.id} className="flex items-center gap-2 text-[10px] cursor-pointer">
+                              <input type="checkbox" checked={offlineRegionSourceIds.includes(source.id)} disabled={offlineRegionBusy} onChange={(e) => {
+                                setOfflineRegionSourceIds((previous) => e.target.checked ? [...previous, source.id] : previous.filter((id) => id !== source.id));
+                                setOfflineRegionPlan(null);
+                              }} className="h-3.5 w-3.5 accent-[#22C55E]" />
+                              <span>{source.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                        <button type="button" onClick={prepareOfflineRegionPlan} disabled={offlineRegionBusy} className="w-full rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50">Qiyaas tiles-ka iyo booska kaydka</button>
+                        {offlineRegionPlan && (
+                          <div className="rounded-lg border border-current/15 p-2 text-[9px] space-y-1">
+                            <div className="flex justify-between"><span>Tirada tiles-ka</span><strong className="tabular-nums">{offlineRegionPlan.totalTiles.toLocaleString()}</strong></div>
+                            <div className="flex justify-between"><span>Qiyaasta kaydka</span><strong>{formatOfflineBytes(offlineRegionPlan.estimatedBytes)}</strong></div>
+                            <div className="flex justify-between"><span>Zoom</span><strong>{offlineRegionPlan.minZoom}–{offlineRegionPlan.maxZoom}</strong></div>
+                            <p className="opacity-65">Qiyaastu waa ku dhowaad; cabbirka dhabta ahi wuu kala duwanaan karaa.</p>
+                            <button type="button" onClick={() => void startOfflineRegionDownload()} disabled={offlineRegionBusy || !offlineRegionName.trim()} className="w-full rounded-md bg-emerald-500 px-2 py-2 font-bold text-[#052e16] disabled:opacity-50">Bilow soo dejinta offline</button>
+                          </div>
+                        )}
+                        {offlineRegionBusy && (
+                          <div className="rounded-lg border border-emerald-500/30 p-2 space-y-2 text-[9px]">
+                            <div className="flex justify-between"><span>{offlineRegionProgress?.currentSource || 'Soo dejin…'}</span><strong>{offlineRegionProgress?.completedTiles ?? 0}/{offlineRegionProgress?.totalTiles ?? 0}</strong></div>
+                            <div className="h-1.5 overflow-hidden rounded-full bg-current/10"><div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, ((offlineRegionProgress?.completedTiles ?? 0) / Math.max(1, offlineRegionProgress?.totalTiles ?? 1)) * 100)}%` }} /></div>
+                            <button type="button" onClick={cancelOfflineRegionDownload} className="w-full rounded-md border border-rose-500/40 px-2 py-1.5 text-rose-500">Jooji soo dejinta</button>
+                          </div>
+                        )}
+                        {offlineRegionStatus && <p className="text-[9px] opacity-75">{offlineRegionStatus}</p>}
+                        <p className="text-[9px] opacity-60">Kaydka: {offlineRegionStorage.count} package · {formatOfflineBytes(offlineRegionStorage.bytes)} · {offlineRegionStorage.tileCount.toLocaleString()} tiles. Xadka package kasta: 300 MB / 10,000 tiles.</p>
+                        {offlineRegionPackages.map((item) => (
+                          <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-current/10 p-2 text-[9px]">
+                            <div className="min-w-0"><div className="truncate font-semibold">{item.name}</div><div className="opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</div></div>
+                            <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                          </div>
+                        ))}
+                        <p className="text-[9px] opacity-55">IndexedDB ayuu ku kaydsan yahay. Ka hor isticmaalka offline, hubi shuruudaha adeegga tile source kasta; qaar waxay xaddidaan bulk downloads.</p>
                       </div>
 
                       <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
