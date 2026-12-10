@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getPmtilesElevationEncoding } from '../src/utils/pmtilesRasterStorage';
 import {
   computeHillshadeGrid,
   addTerrainGridNeighbourHalo,
@@ -9,6 +10,12 @@ import {
   lonLatToTerrainTilePixel,
   terrariumTileUrl,
 } from '../src/utils/terrainElevationEngine';
+
+assert.equal(getPmtilesElevationEncoding({ encoding: 'terrarium' }, 'png'), 'terrarium');
+assert.equal(getPmtilesElevationEncoding({ tile_encoding: 'Terrarium' }, 'png'), 'terrarium');
+assert.equal(getPmtilesElevationEncoding({ encoding: 'terrarium' }, 'jpeg'), null);
+assert.equal(getPmtilesElevationEncoding({ format: 'png' }, 'png'), null);
+assert.equal(getPmtilesElevationEncoding({ encoding: 'mapbox' }, 'png'), null);
 
 assert.equal(decodeTerrariumPixel(128, 0, 0), 0);
 assert.equal(decodeTerrariumPixel(128, 1, 128), 1.5);
