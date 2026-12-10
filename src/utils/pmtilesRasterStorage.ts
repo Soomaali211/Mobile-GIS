@@ -292,7 +292,8 @@ export async function getStoredPmtilesTerrariumTile(
   x: number,
   y: number,
 ): Promise<Blob | null> {
-  const info = (await listPmtilesRasterArchives()).find((item) => item.id === id);
+  const record = await getStoredArchive(id);
+  const info = record?.info;
   if (!info || info.elevationEncoding !== 'terrarium' || z < info.minZoom || z > info.maxZoom) return null;
   const tileCount = 2 ** z;
   if (![z, x, y].every(Number.isInteger) || z < 0 || z > 26 || x < 0 || y < 0 || x >= tileCount || y >= tileCount) return null;
@@ -307,8 +308,12 @@ export async function getStoredPmtilesTerrariumTile(
       openArchiveCache.delete(oldest);
     }
   }
-  const tile = await archive.getZxy(z, x, y);
-  if (!tile?.data) return null;
-  const bytes = new Uint8Array(tile.data).buffer;
-  return new Blob([bytes], { type: 'image/png' });
+  try {
+    const tile = await archive.getZxy(z, x, y);
+    if (!tile?.data) return null;
+    const bytes = new Uint8Array(tile.data).buffer;
+    return new Blob([bytes], { type: 'image/png' });
+  } catch {
+    return null;
+  }
 }
