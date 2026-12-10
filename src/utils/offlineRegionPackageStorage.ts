@@ -29,6 +29,22 @@ export function calculateOfflinePackageStorageBytes(
   }
   return nextBytes;
 }
+export function calculateOfflinePackageTileWrite(
+  currentPackageBytes: number,
+  incomingBytes: number,
+  replacedBytes = 0,
+): number {
+  if (![currentPackageBytes, incomingBytes, replacedBytes].every(Number.isFinite)
+    || currentPackageBytes < 0 || incomingBytes < 0 || replacedBytes < 0) {
+    throw new RangeError('Qiimayaasha tile-ka package-ku waa inay noqdaan tirooyin sax ah oo aan tabanayn.');
+  }
+  const nextBytes = Math.max(0, currentPackageBytes + incomingBytes - replacedBytes);
+  if (nextBytes > MAX_PACKAGE_BYTES) {
+    throw new RangeError('Xadka dhabta ah ee 300 MB ee package-kan waa la gaaray.');
+  }
+  return nextBytes;
+}
+
 const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
 const MAX_TILE_BYTES = 2 * 1024 * 1024;
 const DOWNLOAD_CONCURRENCY = 4;
@@ -173,8 +189,15 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
       }
       const packageBytes = packageInfo.storedBytes ?? 0;
       const packageDelta = record.size - (existing?.size ?? 0);
-      if (packageBytes + packageDelta > MAX_PACKAGE_BYTES) {
-        writeError = new RangeError('Xadka dhabta ah ee 300 MB ee package-kan waa la gaaray.');
+      let nextPackageBytes: number;
+      try {
+        nextPackageBytes = calculateOfflinePackageTileWrite(
+          packageBytes,
+          record.size,
+          existing?.size ?? 0,
+        );
+      } catch (error) {
+        writeError = error instanceof Error ? error : new RangeError('Xadka package-ka waa la dhaafay.');
         transaction.abort();
         return;
       }
@@ -194,7 +217,7 @@ async function writeTile(record: StoredPackageTile): Promise<void> {
       tileStore.put(record);
       packageStore.put({
         ...packageInfo,
-        storedBytes: packageBytes + packageDelta,
+        storedBytes: nextPackageBytes,
         downloadedTiles: (packageInfo.downloadedTiles ?? 0) + (existing ? 0 : 1),
       });
     };
