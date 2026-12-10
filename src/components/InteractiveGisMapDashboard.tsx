@@ -688,6 +688,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       return {};
     }
   });
+  const [offlineRegionOrder, setOfflineRegionOrder] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gis_offline_region_order') || '[]');
+      return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const offlineRegionLayersRef = useRef<Map<string, L.Layer>>(new Map());
   const [offlineRegionStorage, setOfflineRegionStorage] = useState({ count: 0, bytes: 0, tileCount: 0 });
   const [offlineRegionProgress, setOfflineRegionProgress] = useState<OfflineRegionDownloadProgress | null>(null);
@@ -781,11 +789,29 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     ]);
     setOfflineRegionPackages(packages);
     setOfflineRegionPendingPackages(pendingPackages);
+    setOfflineRegionOrder((previous) => [
+      ...previous.filter((id) => packages.some((item) => item.id === id)),
+      ...packages.map((item) => item.id).filter((id) => !previous.includes(id)),
+    ]);
     setOfflineRegionVisibility((previous) => Object.fromEntries(
       packages.map((item) => [item.id, previous[item.id] ?? true]),
     ));
     setOfflineRegionStorage(storage);
   }, []);
+
+  const moveOfflineRegionPackage = useCallback((packageId: string, direction: -1 | 1) => {
+    setOfflineRegionOrder((previous) => {
+      const ids = [
+        ...previous.filter((id) => offlineRegionPackages.some((item) => item.id === id)),
+        ...offlineRegionPackages.map((item) => item.id).filter((id) => !previous.includes(id)),
+      ];
+      const index = ids.indexOf(packageId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= ids.length) return ids;
+      [ids[index], ids[target]] = [ids[target], ids[index]];
+      return ids;
+    });
+  }, [offlineRegionPackages]);
 
   useEffect(() => { void refreshOfflineRegionPackages(); }, [refreshOfflineRegionPackages]);
 
@@ -796,6 +822,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       // Ignore storage errors; current session opacity still works.
     }
   }, [offlineRegionOpacity]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_offline_region_order', JSON.stringify(offlineRegionOrder));
+    } catch {
+      // Ignore storage errors; current session ordering still works.
+    }
+  }, [offlineRegionOrder]);
 
   const prepareOfflineRegionPlan = useCallback(() => {
     const map = leafletMapRef.current;
@@ -2266,14 +2300,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     if (!map) return;
     const wantedLayerKeys = new Set<string>();
 
-    offlineRegionPackages.forEach((packageInfo) => {
+    const orderedPackages = [...offlineRegionPackages].sort((a, b) =>
+      offlineRegionOrder.indexOf(a.id) - offlineRegionOrder.indexOf(b.id),
+    );
+    orderedPackages.forEach((packageInfo, packageOrder) => {
       packageInfo.sources.forEach((source, sourceIndex) => {
         if (source.id === 'dem-terrarium') return;
         const layerKey = `${packageInfo.id}/${source.id}`;
         wantedLayerKeys.add(layerKey);
         const paneName = `offline-region-${packageInfo.id}-${source.id}`;
         const pane = map.getPane(paneName) ?? map.createPane(paneName);
-        pane.style.zIndex = String(280 + Math.min(sourceIndex, 10));
+        pane.style.zIndex = String(280 + packageOrder * 12 + Math.min(sourceIndex, 10));
 
         let layer = offlineRegionLayersRef.current.get(layerKey);
         if (!layer) {
@@ -2374,7 +2411,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         offlineRegionLayersRef.current.delete(layerKey);
       }
     }
-  }, [offlineRegionPackages, offlineRegionVisibility, offlineRegionOpacity, activeCaseId]);
+  }, [offlineRegionPackages, offlineRegionVisibility, offlineRegionOpacity, offlineRegionOrder, activeCaseId]);
 
   // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
   useEffect(() => {
@@ -6747,7 +6784,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                                 <input type="checkbox" checked={offlineRegionVisibility[item.id] !== false} onChange={(e) => setOfflineRegionVisibility((previous) => ({ ...previous, [item.id]: e.target.checked }))} className="h-3.5 w-3.5 accent-[#22C55E]" />
                                 <span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</span></span>
                               </label>
-                              <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button type="button" onClick={() => moveOfflineRegionPackage(item.id, -1)} disabled={offlineRegionOrder.indexOf(item.id) <= 0} className="rounded p-1 disabled:opacity-25" aria-label={`Kor u qaad ${item.name}`}><ArrowUp size={12} /></button>
+                                <button type="button" onClick={() => moveOfflineRegionPackage(item.id, 1)} disabled={offlineRegionOrder.indexOf(item.id) === offlineRegionPackages.length - 1} className="rounded p-1 disabled:opacity-25" aria-label={`Hoos u dhig ${item.name}`}><ArrowDown size={12} /></button>
+                                <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                              </div>
                             </div>
                             <label className="flex items-center gap-2 text-[9px] opacity-80">
                               <span className="w-16 shrink-0">Opacity</span>
