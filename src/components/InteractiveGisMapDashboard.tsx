@@ -989,15 +989,26 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
   const movePmtilesArchive = useCallback((archiveId: string, delta: -1 | 1) => {
     setPmtilesArchives((previous) => {
-      const currentIndex = previous.findIndex((item) => item.id === archiveId);
-      const nextIndex = currentIndex + delta;
-      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= previous.length) return previous;
-      const next = [...previous];
-      const [item] = next.splice(currentIndex, 1);
-      next.splice(nextIndex, 0, item);
-      return next;
+      const definitions = previous.map((archive) => ({
+        id: archive.id,
+        name: archive.name,
+        kind: 'pmtiles' as const,
+        defaultVisible: true,
+        defaultOpacity: 85,
+      }));
+      const state = createRasterLayerState(definitions, {
+        order: previous.map((archive) => archive.id),
+        preferences: Object.fromEntries(previous.map((archive) => [archive.id, {
+          visible: pmtilesVisibility[archive.id] !== false,
+          opacity: pmtilesOpacity[archive.id] ?? 85,
+        }])),
+      });
+      const moved = moveRasterLayer(state, archiveId, delta < 0 ? 'up' : 'down');
+      return getOrderedRasterLayers(definitions, moved).map((definition) =>
+        previous.find((archive) => archive.id === definition.id)!,
+      );
     });
-  }, []);
+  }, [pmtilesVisibility, pmtilesOpacity]);
 
   const removePmtilesArchive = useCallback(async (archive: PmtilesRasterArchiveInfo) => {
     await deletePmtilesRasterArchive(archive.id);
@@ -2265,7 +2276,22 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const map = leafletMapRef.current;
     if (!map) return;
     let active = true;
-    const desiredIds = new Set(pmtilesArchives.map((archive) => archive.id));
+    const pmtilesRasterDefinitions = pmtilesArchives.map((archive) => ({
+      id: archive.id,
+      name: archive.name,
+      kind: 'pmtiles' as const,
+      defaultVisible: true,
+      defaultOpacity: 85,
+    }));
+    const pmtilesRasterState = createRasterLayerState(pmtilesRasterDefinitions, {
+      order: pmtilesArchives.map((archive) => archive.id),
+      preferences: Object.fromEntries(pmtilesArchives.map((archive) => [archive.id, {
+        visible: pmtilesVisibility[archive.id] !== false,
+        opacity: pmtilesOpacity[archive.id] ?? 85,
+      }])),
+    });
+    const orderedPmtilesArchives = getOrderedRasterLayers(pmtilesRasterDefinitions, pmtilesRasterState);
+    const desiredIds = new Set(orderedPmtilesArchives.map((archive) => archive.id));
 
     for (const [id, layer] of pmtilesLayersRef.current.entries()) {
       if (!desiredIds.has(id)) {
@@ -2275,7 +2301,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     }
 
     const syncLayers = async () => {
-      for (const [archiveIndex, archiveInfo] of pmtilesArchives.entries()) {
+      for (const [archiveIndex, archiveInfo] of orderedPmtilesArchives.entries()) {
+        const presentation = pmtilesRasterState.preferences[archiveInfo.id];
         const paneName = `pmtilesRasterPane-${archiveInfo.id}`;
         const pane = map.getPane(paneName) ?? map.createPane(paneName);
         pane.style.zIndex = String(269 - Math.min(archiveIndex, 18));
@@ -2299,8 +2326,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         }
         if (!active) return;
         const gridLayer = layer as L.GridLayer;
-        gridLayer.setOpacity((pmtilesOpacity[archiveInfo.id] ?? 85) / 100);
-        if (pmtilesVisibility[archiveInfo.id] !== false) {
+        gridLayer.setOpacity(presentation.opacity / 100);
+        if (presentation.visible) {
           if (!map.hasLayer(layer)) map.addLayer(layer);
         } else if (map.hasLayer(layer)) {
           map.removeLayer(layer);
