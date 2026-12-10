@@ -2069,7 +2069,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       if (active) setPmtilesImportStatus(error instanceof Error ? error.message : 'PMTiles raster layer lama soo bandhigi karin.');
     });
     return () => { active = false; };
-  }, [pmtilesArchives, pmtilesVisibility, pmtilesOpacity]);
+  }, [pmtilesArchives, pmtilesVisibility, pmtilesOpacity, activeCaseId]);
 
   // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
   useEffect(() => {
