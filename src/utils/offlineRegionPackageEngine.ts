@@ -138,12 +138,10 @@ export function createOfflineRegionPlan(
   }
 
   let tilesPerSource = 0;
-  let estimatedBytesPerSource = 0;
   for (let zoom = minZoom; zoom <= maxZoom; zoom += 1) {
     const tiles = getXyzTilesForBounds(bounds, zoom);
     tilesPerSource += tiles.length;
     const defaultBytes = OFFLINE_REGION_DEFAULT_TILE_BYTES;
-    estimatedBytesPerSource += tiles.length * (sources[0].estimatedTileBytes ?? defaultBytes);
   }
   const totalTiles = tilesPerSource * sources.length;
   if (totalTiles > maxTiles) {
