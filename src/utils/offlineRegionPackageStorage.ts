@@ -1,0 +1,367 @@
+import {
+  createOfflineRegionPlan,
+  getXyzTilesForBounds,
+  type GeographicBounds,
+  type OfflineRegionPlan,
+  type OfflineTileSource,
+  type XyzTileCoordinate,
+} from './offlineRegionPackageEngine';
+
+const DATABASE_NAME = 'mobile-gis-offline-regions';
+const DATABASE_VERSION = 1;
+const PACKAGE_STORE = 'packages';
+const TILE_STORE = 'tiles';
+const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
+const MAX_TILE_BYTES = 2 * 1024 * 1024;
+const DOWNLOAD_CONCURRENCY = 4;
+
+export interface OfflineRegionPackageInfo {
+  id: string;
+  name: string;
+  bounds: GeographicBounds;
+  minZoom: number;
+  maxZoom: number;
+  sources: OfflineTileSource[];
+  totalTiles: number;
+  downloadedTiles: number;
+  storedBytes: number;
+  createdAt: number;
+  completedAt: number | null;
+  status: 'downloading' | 'complete';
+}
+
+interface StoredPackageTile {
+  key: string;
+  packageId: string;
+  sourceId: string;
+  z: number;
+  x: number;
+  y: number;
+  blob: Blob;
+  size: number;
+}
+
+export interface OfflineRegionDownloadProgress {
+  packageId: string;
+  completedTiles: number;
+  totalTiles: number;
+  storedBytes: number;
+  currentSource: string;
+}
+
+let databasePromise: Promise<IDBDatabase | null> | null = null;
+
+function openDatabase(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (databasePromise) return databasePromise;
+  databasePromise = new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(PACKAGE_STORE)) {
+          database.createObjectStore(PACKAGE_STORE, { keyPath: 'id' });
+        }
+        if (!database.objectStoreNames.contains(TILE_STORE)) {
+          const store = database.createObjectStore(TILE_STORE, { keyPath: 'key' });
+          store.createIndex('packageId', 'packageId', { unique: false });
+          store.createIndex('packageSource', ['packageId', 'sourceId'], { unique: false });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return databasePromise;
+}
+
+function makeId(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `region-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function tileKey(packageId: string, sourceId: string, tile: XyzTileCoordinate): string {
+  return `${packageId}/${sourceId}/${tile.z}/${tile.x}/${tile.y}`;
+}
+
+function buildTileUrl(source: OfflineTileSource, tile: XyzTileCoordinate): string {
+  return source.urlTemplate
+    .replaceAll('{z}', String(tile.z))
+    .replaceAll('{x}', String(tile.x))
+    .replaceAll('{y}', String(tile.y));
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('Soo dejinta waa la joojiyey.', 'AbortError');
+}
+
+async function writePackage(info: OfflineRegionPackageInfo): Promise<void> {
+  const database = await openDatabase();
+  if (!database) throw new Error('IndexedDB lama heli karo; package offline ah lama kaydin karo.');
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(PACKAGE_STORE, 'readwrite');
+    transaction.objectStore(PACKAGE_STORE).put(info);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error('Package metadata lama kaydin karin.'));
+    transaction.onabort = () => reject(transaction.error ?? new Error('Kaydinta package-ka waa la joojiyey.'));
+  });
+}
+
+async function writeTile(record: StoredPackageTile): Promise<void> {
+  const database = await openDatabase();
+  if (!database) throw new Error('IndexedDB lama heli karo.');
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(TILE_STORE, 'readwrite');
+    transaction.objectStore(TILE_STORE).put(record);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error('Tile lama kaydin karin.'));
+    transaction.onabort = () => reject(transaction.error ?? new Error('Kaydinta tile-ka waa la joojiyey.'));
+  });
+}
+
+async function removePackageRecords(packageId: string): Promise<void> {
+  const database = await openDatabase();
+  if (!database) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const transaction = database.transaction([PACKAGE_STORE, TILE_STORE], 'readwrite');
+      transaction.objectStore(PACKAGE_STORE).delete(packageId);
+      const index = transaction.objectStore(TILE_STORE).index('packageId');
+      const request = index.openKeyCursor(IDBKeyRange.only(packageId));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (cursor) {
+          transaction.objectStore(TILE_STORE).delete(cursor.primaryKey);
+          cursor.continue();
+        }
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function fetchAndStoreTile(
+  packageId: string,
+  source: OfflineTileSource,
+  tile: XyzTileCoordinate,
+  signal?: AbortSignal,
+): Promise<number> {
+  throwIfAborted(signal);
+  let response: Response;
+  try {
+    response = await fetch(buildTileUrl(source, tile), {
+      mode: 'cors',
+      credentials: 'omit',
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw new DOMException('Soo dejinta waa la joojiyey.', 'AbortError');
+    throw new Error(`Tile lama soo dejin karin: ${source.name} z${tile.z}/${tile.x}/${tile.y}.`);
+  }
+  if (!response.ok) {
+    throw new Error(`Tile source ${source.name} waxay soo celisay HTTP ${response.status}.`);
+  }
+  const blob = await response.blob();
+  if (!blob.type.startsWith('image/') || blob.size <= 0 || blob.size > MAX_TILE_BYTES) {
+    throw new Error(`Tile-ka ${source.name} ma aha sawir la aqbali karo ama wuxuu ka weyn yahay 2 MB.`);
+  }
+  throwIfAborted(signal);
+  await writeTile({
+    key: tileKey(packageId, source.id, tile),
+    packageId,
+    sourceId: source.id,
+    z: tile.z,
+    x: tile.x,
+    y: tile.y,
+    blob,
+    size: blob.size,
+  });
+  return blob.size;
+}
+
+export async function downloadOfflineRegionPackage(
+  name: string,
+  plan: OfflineRegionPlan,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (progress: OfflineRegionDownloadProgress) => void;
+  } = {},
+): Promise<OfflineRegionPackageInfo> {
+  if (!name.trim()) throw new TypeError('Package-ku waa inuu leeyahay magac.');
+  const validatedPlan = createOfflineRegionPlan(
+    plan.bounds,
+    plan.minZoom,
+    plan.maxZoom,
+    plan.sources,
+  );
+  if (validatedPlan.totalTiles !== plan.totalTiles) {
+    throw new Error('Qorshaha tiles-ka wuu is beddelay; dib u samee qiyaasta.');
+  }
+  if (validatedPlan.estimatedBytes > MAX_PACKAGE_BYTES) {
+    throw new RangeError('Package-kan qiyaastiisu waxay ka badan tahay xadka 300 MB.');
+  }
+  throwIfAborted(options.signal);
+
+  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+    const estimate = await navigator.storage.estimate().catch(() => null);
+    if (estimate?.quota !== undefined && estimate.usage !== undefined) {
+      const available = Math.max(0, estimate.quota - estimate.usage);
+      if (available < validatedPlan.estimatedBytes * 1.05) {
+        throw new Error('Booska kaydka qalabka kuma filna package-kan. Yaree aagga ama zoom-ka.');
+      }
+    }
+  }
+
+  const database = await openDatabase();
+  if (!database) throw new Error('IndexedDB lama heli karo qalabkan.');
+  const packageId = makeId();
+  const info: OfflineRegionPackageInfo = {
+    id: packageId,
+    name: name.trim(),
+    bounds: validatedPlan.bounds,
+    minZoom: validatedPlan.minZoom,
+    maxZoom: validatedPlan.maxZoom,
+    sources: validatedPlan.sources,
+    totalTiles: validatedPlan.totalTiles,
+    downloadedTiles: 0,
+    storedBytes: 0,
+    createdAt: Date.now(),
+    completedAt: null,
+    status: 'downloading',
+  };
+  await writePackage(info);
+
+  const tasks = validatedPlan.sources.flatMap((source) => {
+    const sourceTiles: XyzTileCoordinate[] = [];
+    for (let zoom = validatedPlan.minZoom; zoom <= validatedPlan.maxZoom; zoom += 1) {
+      sourceTiles.push(...getXyzTilesForBounds(validatedPlan.bounds, zoom));
+    }
+    return sourceTiles.map((tile) => ({ source, tile }));
+  });
+
+  let nextIndex = 0;
+  let completedTiles = 0;
+  let storedBytes = 0;
+  let firstError: unknown = null;
+  const worker = async () => {
+    while (true) {
+      if (firstError) return;
+      throwIfAborted(options.signal);
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= tasks.length) return;
+      const task = tasks[index];
+      try {
+        const bytes = await fetchAndStoreTile(packageId, task.source, task.tile, options.signal);
+        completedTiles += 1;
+        storedBytes += bytes;
+        options.onProgress?.({
+          packageId,
+          completedTiles,
+          totalTiles: tasks.length,
+          storedBytes,
+          currentSource: task.source.name,
+        });
+      } catch (error) {
+        firstError = error;
+        return;
+      }
+    }
+  };
+
+  try {
+    await Promise.all(Array.from(
+      { length: Math.min(DOWNLOAD_CONCURRENCY, tasks.length) },
+      () => worker(),
+    ));
+    if (firstError) throw firstError;
+    throwIfAborted(options.signal);
+    const complete: OfflineRegionPackageInfo = {
+      ...info,
+      downloadedTiles: completedTiles,
+      storedBytes,
+      completedAt: Date.now(),
+      status: 'complete',
+    };
+    await writePackage(complete);
+    return complete;
+  } catch (error) {
+    await removePackageRecords(packageId);
+    throw error;
+  }
+}
+
+export async function listOfflineRegionPackages(): Promise<OfflineRegionPackageInfo[]> {
+  const database = await openDatabase();
+  if (!database) return [];
+  return new Promise((resolve) => {
+    try {
+      const request = database.transaction(PACKAGE_STORE, 'readonly')
+        .objectStore(PACKAGE_STORE).getAll();
+      request.onsuccess = () => resolve(
+        (request.result as OfflineRegionPackageInfo[])
+          .filter((record) => record.status === 'complete')
+          .sort((a, b) => b.createdAt - a.createdAt),
+      );
+      request.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function getOfflineRegionTile(
+  packageId: string,
+  sourceId: string,
+  tile: XyzTileCoordinate,
+): Promise<Blob | null> {
+  const database = await openDatabase();
+  if (!database) return null;
+  return new Promise((resolve) => {
+    try {
+      const request = database.transaction(TILE_STORE, 'readonly')
+        .objectStore(TILE_STORE).get(tileKey(packageId, sourceId, tile));
+      request.onsuccess = () => resolve((request.result as StoredPackageTile | undefined)?.blob ?? null);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteOfflineRegionPackage(packageId: string): Promise<void> {
+  await removePackageRecords(packageId);
+}
+
+export async function getOfflineRegionPackageStorage(): Promise<{ count: number; bytes: number; tileCount: number }> {
+  const database = await openDatabase();
+  if (!database) return { count: 0, bytes: 0, tileCount: 0 };
+  return new Promise((resolve) => {
+    try {
+      const transaction = database.transaction([PACKAGE_STORE, TILE_STORE], 'readonly');
+      const packagesRequest = transaction.objectStore(PACKAGE_STORE).getAll();
+      const tilesRequest = transaction.objectStore(TILE_STORE).getAll();
+      transaction.oncomplete = () => {
+        const packages = packagesRequest.result as OfflineRegionPackageInfo[];
+        const tiles = tilesRequest.result as StoredPackageTile[];
+        resolve({
+          count: packages.filter((item) => item.status === 'complete').length,
+          bytes: tiles.reduce((sum, tile) => sum + tile.size, 0),
+          tileCount: tiles.length,
+        });
+      };
+      transaction.onerror = () => resolve({ count: 0, bytes: 0, tileCount: 0 });
+      transaction.onabort = () => resolve({ count: 0, bytes: 0, tileCount: 0 });
+    } catch {
+      resolve({ count: 0, bytes: 0, tileCount: 0 });
+    }
+  });
+}
