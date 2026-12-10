@@ -100,6 +100,44 @@ async function trimCache(database: IDBDatabase): Promise<void> {
   });
 }
 
+export async function getTerrariumTileCacheStats(): Promise<{ tileCount: number; bytes: number }> {
+  const database = await openDatabase();
+  if (!database) return { tileCount: 0, bytes: 0 };
+  return new Promise((resolve) => {
+    try {
+      const transaction = database.transaction(STORE_NAME, 'readonly');
+      const request = transaction.objectStore(STORE_NAME).getAll();
+      request.onsuccess = () => {
+        const records = request.result as StoredTerrainTile[];
+        resolve({
+          tileCount: records.length,
+          bytes: records.reduce((sum, record) => sum + (record.size || record.blob?.size || 0), 0),
+        });
+      };
+      request.onerror = () => resolve({ tileCount: 0, bytes: 0 });
+      transaction.onabort = () => resolve({ tileCount: 0, bytes: 0 });
+    } catch {
+      resolve({ tileCount: 0, bytes: 0 });
+    }
+  });
+}
+
+export async function clearTerrariumTileCache(): Promise<void> {
+  const database = await openDatabase();
+  if (!database) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const transaction = database.transaction(STORE_NAME, 'readwrite');
+      transaction.objectStore(STORE_NAME).clear();
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 async function writeCachedBlob(key: string, blob: Blob): Promise<void> {
   if (blob.size <= 0 || blob.size > MAX_TILE_BYTES) return;
   const database = await openDatabase();
