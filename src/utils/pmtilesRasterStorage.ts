@@ -156,6 +156,30 @@ export async function importPmtilesRasterArchive(file: File): Promise<PmtilesRas
     throw new Error('Kaydka PMTiles wuxuu dhaafayaa xadka 1 GB. Ka saar archive aan loo baahnayn.');
   }
 
+  // Storage estimates are advisory: WebView/browser implementations may omit them
+  // or report approximate values, so only block when the remaining quota is known.
+  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+    try {
+      const estimate = await navigator.storage.estimate();
+      if (typeof estimate.quota === 'number' && typeof estimate.usage === 'number') {
+        const availableBytes = Math.max(0, estimate.quota - estimate.usage);
+        const requiredBytes = Math.ceil(file.size * 1.05);
+        if (availableBytes < requiredBytes) {
+          const availableMb = (availableBytes / (1024 * 1024)).toFixed(1);
+          const requiredMb = (requiredBytes / (1024 * 1024)).toFixed(1);
+          throw new Error(
+            `Booska kaydka qalabka kuma filna: waxaa jira qiyaastii ${availableMb} MB, halka archive-kan iyo kaydka dheeraadka ahi u baahan yihiin ${requiredMb} MB. Ka saar faylal kale ama dooro archive ka yar.`,
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Booska kaydka qalabka kuma filna:')) {
+        throw error;
+      }
+      // Continue to the IndexedDB write; the transaction remains authoritative.
+    }
+  }
+
   const sourceFile = new File([file], file.name, { type: 'application/vnd.pmtiles' });
   const archive = new PMTiles(new FileSource(sourceFile));
   const header = await archive.getHeader();
@@ -172,10 +196,28 @@ export async function importPmtilesRasterArchive(file: File): Promise<PmtilesRas
       const transaction = database.transaction(STORE_NAME, 'readwrite');
       transaction.objectStore(STORE_NAME).add(record);
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(new Error('PMTiles archive lama kaydin karin. Hubi booska kaydka.'));
-      transaction.onabort = () => reject(new Error('Kaydinta PMTiles waa la joojiyey.'));
-    } catch {
-      reject(new Error('IndexedDB ma kaydin karo PMTiles archive-kan.'));
+      transaction.onerror = () => {
+        const errorName = transaction.error?.name;
+        reject(new Error(
+          errorName === 'QuotaExceededError'
+            ? 'Booska kaydka qalabka wuu dhammaaday. Ka saar PMTiles archive hore ama faylal kale, dabadeed mar kale isku day.'
+            : 'PMTiles archive lama kaydin karin. Hubi oggolaanshaha iyo booska kaydka.',
+        ));
+      };
+      transaction.onabort = () => {
+        const errorName = transaction.error?.name;
+        reject(new Error(
+          errorName === 'QuotaExceededError'
+            ? 'Kaydinta PMTiles waa la joojiyey sababtoo ah booska kaydka kuma filna.'
+            : 'Kaydinta PMTiles waa la joojiyey.',
+        ));
+      };
+    } catch (error) {
+      reject(new Error(
+        error instanceof DOMException && error.name === 'QuotaExceededError'
+          ? 'Booska kaydka qalabka wuu dhammaaday. Ka saar archive hore ama faylal kale.'
+          : 'IndexedDB ma kaydin karo PMTiles archive-kan.',
+      ));
     }
   });
 
