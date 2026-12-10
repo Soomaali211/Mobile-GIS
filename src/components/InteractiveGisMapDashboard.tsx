@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { FileSource, PMTiles, leafletRasterLayer } from 'pmtiles';
-import { deletePmtilesRasterArchive, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
+import { leafletRasterLayer } from 'pmtiles';
+import { deletePmtilesRasterArchive, getPmtilesRasterArchiveStorage, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
 import { computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
 import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
 import {
@@ -722,6 +722,58 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       });
     }
   }, [refreshDemCacheStats]);
+
+  const refreshPmtilesStorageStats = useCallback(async () => {
+    setPmtilesStorageStats(await getPmtilesRasterArchiveStorage());
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([listPmtilesRasterArchives(), getPmtilesRasterArchiveStorage()]).then(([archives, stats]) => {
+      if (!active) return;
+      setPmtilesArchives(archives);
+      setPmtilesStorageStats(stats);
+      setPmtilesVisibility(Object.fromEntries(archives.map((archive) => [archive.id, true])));
+      setPmtilesOpacity(Object.fromEntries(archives.map((archive) => [archive.id, 85])));
+    });
+    return () => { active = false; };
+  }, []);
+
+  const handlePmtilesImport = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setPmtilesImporting(true);
+    setPmtilesImportStatus('PMTiles archive waa la hubinayaa…');
+    try {
+      const archive = await importPmtilesRasterArchive(file);
+      setPmtilesArchives((previous) => [archive, ...previous.filter((item) => item.id !== archive.id)]);
+      setPmtilesVisibility((previous) => ({ ...previous, [archive.id]: true }));
+      setPmtilesOpacity((previous) => ({ ...previous, [archive.id]: 85 }));
+      setPmtilesImportStatus(`Waa la import gareeyey: ${archive.name}`);
+      await refreshPmtilesStorageStats();
+    } catch (error) {
+      setPmtilesImportStatus(error instanceof Error ? error.message : 'PMTiles lama import-gareyn karin.');
+    } finally {
+      setPmtilesImporting(false);
+      event.target.value = '';
+    }
+  }, [refreshPmtilesStorageStats]);
+
+  const removePmtilesArchive = useCallback(async (archive: PmtilesRasterArchiveInfo) => {
+    await deletePmtilesRasterArchive(archive.id);
+    setPmtilesArchives((previous) => previous.filter((item) => item.id !== archive.id));
+    setPmtilesVisibility((previous) => {
+      const next = { ...previous };
+      delete next[archive.id];
+      return next;
+    });
+    setPmtilesOpacity((previous) => {
+      const next = { ...previous };
+      delete next[archive.id];
+      return next;
+    });
+    await refreshPmtilesStorageStats();
+  }, [refreshPmtilesStorageStats]);
 
   const updateDemIdentifyEnabled = useCallback((enabled: boolean) => {
     setDemIdentifyEnabled(enabled);
@@ -1966,6 +2018,58 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     };
   }, [getInitialCamera]);
 
+
+  // Restore and synchronize locally imported raster PMTiles on the Leaflet map.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    let active = true;
+    const desiredIds = new Set(pmtilesArchives.map((archive) => archive.id));
+
+    for (const [id, layer] of pmtilesLayersRef.current.entries()) {
+      if (!desiredIds.has(id)) {
+        if (map.hasLayer(layer)) map.removeLayer(layer);
+        pmtilesLayersRef.current.delete(id);
+      }
+    }
+
+    const syncLayers = async () => {
+      for (const archiveInfo of pmtilesArchives) {
+        let layer = pmtilesLayersRef.current.get(archiveInfo.id);
+        if (!layer) {
+          const archive = await openStoredPmtilesRasterArchive(archiveInfo.id);
+          if (!active || !archive) continue;
+          const paneName = 'pmtilesRasterPane';
+          const raster = leafletRasterLayer(archive, {
+            pane: paneName,
+            minZoom: archiveInfo.minZoom,
+            maxNativeZoom: archiveInfo.maxZoom,
+            maxZoom: 22,
+            bounds: L.latLngBounds(
+              [archiveInfo.bounds[1], archiveInfo.bounds[0]],
+              [archiveInfo.bounds[3], archiveInfo.bounds[2]],
+            ),
+            attribution: archiveInfo.attribution,
+          }) as L.Layer;
+          layer = raster;
+          pmtilesLayersRef.current.set(archiveInfo.id, layer);
+        }
+        if (!active) return;
+        const gridLayer = layer as L.GridLayer;
+        gridLayer.setOpacity((pmtilesOpacity[archiveInfo.id] ?? 85) / 100);
+        if (pmtilesVisibility[archiveInfo.id] !== false) {
+          if (!map.hasLayer(layer)) map.addLayer(layer);
+        } else if (map.hasLayer(layer)) {
+          map.removeLayer(layer);
+        }
+      }
+    };
+
+    void syncLayers().catch((error) => {
+      if (active) setPmtilesImportStatus(error instanceof Error ? error.message : 'PMTiles raster layer lama soo bandhigi karin.');
+    });
+    return () => { active = false; };
+  }, [pmtilesArchives, pmtilesVisibility, pmtilesOpacity]);
 
   // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
   useEffect(() => {
