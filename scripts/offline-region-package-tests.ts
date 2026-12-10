@@ -19,7 +19,9 @@ assert.deepEqual(getXyzTilesForBounds({
   west: -180, south: -85, east: 0, north: 85,
 }, 1), [
   { z: 1, x: 0, y: 0 },
+  { z: 1, x: 1, y: 0 },
   { z: 1, x: 0, y: 1 },
+  { z: 1, x: 1, y: 1 },
 ]);
 
 const smallBounds = { west: 44, south: 9, east: 44.01, north: 9.01 };
