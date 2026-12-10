@@ -6171,7 +6171,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                             </select>
                           </label>
                         )}
-                        <p className="text-[9px] opacity-65">Lakabyadani waxay ku salaysan yihiin DEM tile-ka xarunta khariidadda; u dhaqaaji map-ka si loo cusboonaysiiyo.</p>
+                        <p className="text-[9px] opacity-65">Lakabyadani waxay daboolayaan DEM tiles-ka muuqda (ugu badnaan 12 tile mar kasta); dhaqaaji ama zoom garee map-ka si loo cusboonaysiiyo.</p>
                       </div>
                       <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
                         <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
