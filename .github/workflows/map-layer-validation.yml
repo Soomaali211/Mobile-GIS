@@ -3,6 +3,16 @@ name: Map Layer Change Validation
 on:
   pull_request:
     branches: [main, master]
+  push:
+    branches: [feature/map-layer-appearance]
+    paths:
+      - 'src/**'
+      - 'scripts/terrain-elevation-tests.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/map-layer-validation.yml'
     paths:
       - 'src/**'
       - 'scripts/terrain-elevation-tests.ts'
