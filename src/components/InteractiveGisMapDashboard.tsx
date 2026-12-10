@@ -6281,6 +6281,59 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                       <p className="text-[9px] opacity-65 leading-snug">Hillshade waa muuqaalka hadhka buuraha; ma aha DEM elevation raw. Xogta waxaa bixiya Esri.</p>
 
                       <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <div className="text-[10px] font-bold opacity-75">Offline raster archives (PMTiles)</div>
+                        <input
+                          ref={pmtilesFileInputRef}
+                          type="file"
+                          accept=".pmtiles,application/vnd.pmtiles"
+                          className="hidden"
+                          onChange={handlePmtilesImport}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => pmtilesFileInputRef.current?.click()}
+                          disabled={pmtilesImporting}
+                          className="w-full rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50"
+                        >
+                          {pmtilesImporting ? 'PMTiles waa la import-gareynayaa…' : 'Import garee PMTiles raster file'}
+                        </button>
+                        {pmtilesImportStatus && <p className="text-[9px] opacity-75">{pmtilesImportStatus}</p>}
+                        <p className="text-[9px] opacity-60">Waxay taageertaa raster PNG/JPEG/WebP/AVIF oo keliya. Vector MVT looma furayo si aan MapLibre labaad loogu darin.</p>
+                        <p className="text-[9px] opacity-60">Kaydka PMTiles: {pmtilesStorageStats.count} archive · {(pmtilesStorageStats.bytes / (1024 * 1024)).toFixed(1)} MB / 1 GB.</p>
+                        {pmtilesArchives.map((archive) => (
+                          <div key={archive.id} className="rounded-lg border border-current/10 p-2 space-y-1.5">
+                            <div className="flex items-start gap-2">
+                              <input
+                                type="checkbox"
+                                checked={pmtilesVisibility[archive.id] !== false}
+                                onChange={(e) => setPmtilesVisibility((previous) => ({ ...previous, [archive.id]: e.target.checked }))}
+                                className="mt-0.5 h-3.5 w-3.5 accent-[#22C55E]"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[10px] font-semibold">{archive.name}</div>
+                                <div className="text-[9px] opacity-60">{(archive.size / (1024 * 1024)).toFixed(1)} MB · z{archive.minZoom}–{archive.maxZoom} · {archive.tileFormat.toUpperCase()}</div>
+                              </div>
+                              <button type="button" onClick={() => void removePmtilesArchive(archive)} className="rounded px-1.5 py-1 text-[9px] text-rose-500">Ka saar</button>
+                            </div>
+                            <div className="flex items-center justify-between text-[9px]">
+                              <span>Opacity</span><span className="tabular-nums">{pmtilesOpacity[archive.id] ?? 85}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={pmtilesOpacity[archive.id] ?? 85}
+                              onChange={(e) => setPmtilesOpacity((previous) => ({ ...previous, [archive.id]: Number(e.target.value) }))}
+                              className="w-full accent-[#22C55E]"
+                            />
+                            {!archive.attribution && <p className="text-[9px] text-amber-500">Archive-ku ma sido attribution; hubi shatiga iyo isha xogta ka hor isticmaalka.</p>}
+                          </div>
+                        ))}
+                        <div className="text-[9px] opacity-50">PMTiles: raster archives waxaa lagu kaydiyaa qalabka (IndexedDB); xadka hal archive waa 512 MB.</div>
+                      </div>
+
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
                         <div className="text-[10px] font-bold opacity-75">DEM terrain layers</div>
                         <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
                           <span>DEM-derived Hillshade</span>
