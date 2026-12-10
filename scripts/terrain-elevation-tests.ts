@@ -75,6 +75,29 @@ assert.ok(contours.every((segment) =>
 assert.throws(() => generateTerrainContourSegments(eastRising, 0), RangeError);
 assert.throws(() => generateTerrainContourSegments(eastRising, 1, 0, 1), RangeError);
 
+const saddlePairs = (values: number[]) => generateTerrainContourSegments({
+  width: 2,
+  height: 2,
+  elevations: new Float32Array(values),
+}, 10, 5).map((segment) => [
+  `${segment.start.x.toFixed(2)},${segment.start.y.toFixed(2)}`,
+  `${segment.end.x.toFixed(2)},${segment.end.y.toFixed(2)}`,
+].sort().join('|')).sort();
+const saddleA = [
+  '0.50,0.00|1.00,0.50',
+  '0.00,0.50|0.50,1.00',
+].sort();
+const saddleB = [
+  '0.00,0.50|0.50,0.00',
+  '0.50,1.00|1.00,0.50',
+].sort();
+// Both diagonal orientations, with the interpolated cell centre above and below the contour.
+assert.deepEqual(saddlePairs([12, 0, 12, 0]), saddleA);
+assert.deepEqual(saddlePairs([0, 12, 0, 12]), saddleB);
+assert.deepEqual(saddlePairs([8, 0, 8, 0]), saddleB);
+assert.deepEqual(saddlePairs([0, 8, 0, 8]), saddleA);
+
+
 const noData = {
   width: 3,
   height: 3,
