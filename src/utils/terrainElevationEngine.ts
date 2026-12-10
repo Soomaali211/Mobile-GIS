@@ -24,6 +24,41 @@ export interface TerrainMetricsGrid {
   aspectDegrees: Float32Array;
 }
 
+/**
+ * Build a one-pixel halo around a DEM tile from its 8 neighbours.
+ * Neighbour keys are "dx,dy" offsets (-1..1); missing neighbours are
+ * edge-padded from the centre tile so outer world/NoData boundaries stay safe.
+ */
+export function addTerrainGridNeighbourHalo(
+  centre: TerrainGrid,
+  neighbours: ReadonlyMap<string, TerrainGrid>
+): TerrainGrid {
+  const { width, height, elevations } = centre;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2 || elevations.length !== width * height) {
+    throw new RangeError('Centre terrain grid must be at least 2x2 and match its elevation array.');
+  }
+  for (const grid of neighbours.values()) {
+    if (grid.width !== width || grid.height !== height || grid.elevations.length !== width * height) {
+      throw new RangeError('Neighbour terrain grids must have matching dimensions.');
+    }
+  }
+
+  const outputWidth = width + 2;
+  const outputHeight = height + 2;
+  const output = new Float32Array(outputWidth * outputHeight);
+  for (let y = -1; y <= height; y += 1) {
+    for (let x = -1; x <= width; x += 1) {
+      const dx = x < 0 ? -1 : x >= width ? 1 : 0;
+      const dy = y < 0 ? -1 : y >= height ? 1 : 0;
+      const source = dx === 0 && dy === 0 ? centre : neighbours.get(`${dx},${dy}`) ?? centre;
+      const sourceX = dx < 0 ? width - 1 : dx > 0 ? 0 : x;
+      const sourceY = dy < 0 ? height - 1 : dy > 0 ? 0 : y;
+      output[(y + 1) * outputWidth + x + 1] = source.elevations[sourceY * width + sourceX];
+    }
+  }
+  return { width: outputWidth, height: outputHeight, elevations: output };
+}
+
 const WEB_MERCATOR_MAX_LAT = 85.0511287798066;
 const DEFAULT_TILE_SIZE = 256;
 
