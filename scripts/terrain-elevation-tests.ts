@@ -28,6 +28,12 @@ assert.equal(halo.elevations[1], 11); // north neighbour's south-west pixel
 assert.equal(halo.elevations[4], 6); // west neighbour's east-most pixel
 assert.equal(halo.elevations[5], 1); // centre tile's north-west pixel
 assert.equal(halo.elevations[10], 4); // centre tile's south-east pixel
+
+const edgePaddedHalo = addTerrainGridNeighbourHalo(centreTile, new Map());
+assert.equal(edgePaddedHalo.elevations[1], 1); // missing north neighbour duplicates north edge
+assert.equal(edgePaddedHalo.elevations[4], 1); // missing west neighbour duplicates west edge
+assert.equal(edgePaddedHalo.elevations[3], 2); // missing north-east neighbour duplicates corner
+
 assert.throws(() => addTerrainGridNeighbourHalo(centreTile, new Map([
   ['1,0', { width: 3, height: 2, elevations: new Float32Array(6) }],
 ])), RangeError);
