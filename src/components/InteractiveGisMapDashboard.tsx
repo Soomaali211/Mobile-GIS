@@ -1920,105 +1920,127 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const requestId = ++demRenderRequestRef.current;
       overlays.clearLayers();
       if (!demHillshadeVisible && !demContoursVisible && !demSlopeVisible && !demAspectVisible) return;
-      const centre = map.getCenter();
+
       const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
-      const tile = lonLatToTerrainTilePixel(centre.lng, centre.lat, zoom);
-      try {
-        const grid = await loadGrid(tile.z, tile.x, tile.y);
-        if (!active || requestId !== demRenderRequestRef.current) return;
-        const nw = map.unproject(L.point(tile.x * 256, tile.y * 256), zoom);
-        const se = map.unproject(L.point((tile.x + 1) * 256, (tile.y + 1) * 256), zoom);
-        const bounds = L.latLngBounds(nw, se);
-        const metresPerPixel = 40075016.686 * Math.cos(centre.lat * Math.PI / 180) / (256 * (2 ** zoom));
-        const metrics = computeHornTerrainMetrics(grid, metresPerPixel, metresPerPixel);
+      const worldTileCount = 2 ** zoom;
+      const viewBounds = map.getBounds();
+      const northWest = map.project(viewBounds.getNorthWest(), zoom);
+      const southEast = map.project(viewBounds.getSouthEast(), zoom);
+      const minTileX = Math.max(0, Math.floor(Math.min(northWest.x, southEast.x) / 256));
+      const maxTileX = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.x, southEast.x) / 256));
+      const minTileY = Math.max(0, Math.floor(Math.min(northWest.y, southEast.y) / 256));
+      const maxTileY = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.y, southEast.y) / 256));
+      const centrePoint = map.project(map.getCenter(), zoom);
+      const centreTileX = Math.floor(centrePoint.x / 256);
+      const centreTileY = Math.floor(centrePoint.y / 256);
+      const visibleTiles: Array<{ x: number; y: number }> = [];
 
-        if (demHillshadeVisible) {
-          const shade = computeHillshadeGrid(metrics, 315, 45);
-          const canvas = document.createElement('canvas');
-          canvas.width = grid.width;
-          canvas.height = grid.height;
-          const context = canvas.getContext('2d');
-          if (context) {
-            const imageData = context.createImageData(grid.width, grid.height);
-            for (let i = 0; i < shade.length; i += 1) {
-              const value = shade[i];
-              imageData.data[i * 4] = value;
-              imageData.data[i * 4 + 1] = value;
-              imageData.data[i * 4 + 2] = value;
-              imageData.data[i * 4 + 3] = Number.isFinite(metrics.slopeDegrees[i]) ? 150 : 0;
-            }
-            context.putImageData(imageData, 0, 0);
-            overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false, pane: 'demTerrainPane' }));
-          }
-        }
-
-
-        if (demSlopeVisible || demAspectVisible) {
-          const canvas = document.createElement('canvas');
-          canvas.width = grid.width;
-          canvas.height = grid.height;
-          const context = canvas.getContext('2d');
-          if (context) {
-            const imageData = context.createImageData(grid.width, grid.height);
-            const hslToRgb = (h: number, saturation: number, lightness: number): [number, number, number] => {
-              const c = (1 - Math.abs(2 * lightness - 1)) * saturation;
-              const hp = h / 60;
-              const x = c * (1 - Math.abs((hp % 2) - 1));
-              const m = lightness - c / 2;
-              const rgb = hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x] : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
-              return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
-            };
-            for (let i = 0; i < metrics.slopeDegrees.length; i += 1) {
-              const slope = metrics.slopeDegrees[i];
-              const aspect = metrics.aspectDegrees[i];
-              const offset = i * 4;
-              if (demSlopeVisible && Number.isFinite(slope)) {
-                const t = Math.max(0, Math.min(1, slope / 60));
-                const red = Math.round(255 * Math.max(0, Math.min(1, (t - 0.45) * 2)));
-                const green = Math.round(255 * Math.max(0, Math.min(1, 1 - Math.abs(t - 0.35) * 2)));
-                const blue = Math.round(255 * Math.max(0, 1 - t * 2.5));
-                imageData.data[offset] = red;
-                imageData.data[offset + 1] = green;
-                imageData.data[offset + 2] = blue;
-                imageData.data[offset + 3] = 190;
-              } else if (demAspectVisible && Number.isFinite(aspect)) {
-                const [red, green, blue] = hslToRgb(aspect, 0.78, 0.52);
-                imageData.data[offset] = red;
-                imageData.data[offset + 1] = green;
-                imageData.data[offset + 2] = blue;
-                imageData.data[offset + 3] = 190;
-              } else {
-                imageData.data[offset + 3] = 0;
-              }
-            }
-            context.putImageData(imageData, 0, 0);
-            overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, {
-              opacity: 0.72,
-              interactive: false,
-              pane: 'demTerrainPane',
-            }));
-          }
-        }
-
-        if (demContoursVisible) {
-          const segments = generateTerrainContourSegments(grid, demContourInterval, 0, 250, 30000);
-          for (const segment of segments) {
-            const start = map.unproject(L.point(tile.x * 256 + segment.start.x, tile.y * 256 + segment.start.y), zoom);
-            const end = map.unproject(L.point(tile.x * 256 + segment.end.x, tile.y * 256 + segment.end.y), zoom);
-            overlays.addLayer(L.polyline([start, end], {
-              color: '#f4d35e',
-              weight: 1,
-              opacity: 0.85,
-              interactive: false,
-              pane: 'demTerrainPane',
-            }));
-          }
-        }
-      } catch (error) {
-        if (active && requestId === demRenderRequestRef.current) {
-          console.warn('DEM terrain overlay unavailable:', error);
-        }
+      for (let y = minTileY; y <= maxTileY; y += 1) {
+        for (let x = minTileX; x <= maxTileX; x += 1) visibleTiles.push({ x, y });
       }
+      // Bound work on small phones; prioritize tiles nearest the viewport centre.
+      visibleTiles.sort((a, b) =>
+        Math.hypot(a.x - centreTileX, a.y - centreTileY) - Math.hypot(b.x - centreTileX, b.y - centreTileY)
+      );
+      const tilesToRender = visibleTiles.slice(0, 12);
+
+      await Promise.all(tilesToRender.map(async ({ x, y }) => {
+        try {
+          const grid = await loadGrid(zoom, x, y);
+          if (!active || requestId !== demRenderRequestRef.current) return;
+          const nw = map.unproject(L.point(x * 256, y * 256), zoom);
+          const se = map.unproject(L.point((x + 1) * 256, (y + 1) * 256), zoom);
+          const bounds = L.latLngBounds(nw, se);
+          const tileCentre = map.unproject(L.point((x + 0.5) * 256, (y + 0.5) * 256), zoom);
+          const metresPerPixel = 40075016.686 * Math.cos(tileCentre.lat * Math.PI / 180) / (256 * worldTileCount);
+          const metrics = computeHornTerrainMetrics(grid, metresPerPixel, metresPerPixel);
+
+          if (demHillshadeVisible) {
+            const shade = computeHillshadeGrid(metrics, 315, 45);
+            const canvas = document.createElement('canvas');
+            canvas.width = grid.width;
+            canvas.height = grid.height;
+            const context = canvas.getContext('2d');
+            if (context) {
+              const imageData = context.createImageData(grid.width, grid.height);
+              for (let i = 0; i < shade.length; i += 1) {
+                const value = shade[i];
+                imageData.data[i * 4] = value;
+                imageData.data[i * 4 + 1] = value;
+                imageData.data[i * 4 + 2] = value;
+                imageData.data[i * 4 + 3] = Number.isFinite(metrics.slopeDegrees[i]) ? 150 : 0;
+              }
+              context.putImageData(imageData, 0, 0);
+              overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false, pane: 'demTerrainPane' }));
+            }
+          }
+
+          if (demSlopeVisible || demAspectVisible) {
+            const canvas = document.createElement('canvas');
+            canvas.width = grid.width;
+            canvas.height = grid.height;
+            const context = canvas.getContext('2d');
+            if (context) {
+              const imageData = context.createImageData(grid.width, grid.height);
+              const hslToRgb = (h: number, saturation: number, lightness: number): [number, number, number] => {
+                const c = (1 - Math.abs(2 * lightness - 1)) * saturation;
+                const hp = h / 60;
+                const x = c * (1 - Math.abs((hp % 2) - 1));
+                const m = lightness - c / 2;
+                const rgb = hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x] : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
+                return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
+              };
+              for (let i = 0; i < metrics.slopeDegrees.length; i += 1) {
+                const slope = metrics.slopeDegrees[i];
+                const aspect = metrics.aspectDegrees[i];
+                const offset = i * 4;
+                if (demSlopeVisible && Number.isFinite(slope)) {
+                  const t = Math.max(0, Math.min(1, slope / 60));
+                  imageData.data[offset] = Math.round(255 * Math.max(0, Math.min(1, (t - 0.45) * 2)));
+                  imageData.data[offset + 1] = Math.round(255 * Math.max(0, Math.min(1, 1 - Math.abs(t - 0.35) * 2)));
+                  imageData.data[offset + 2] = Math.round(255 * Math.max(0, 1 - t * 2.5));
+                  imageData.data[offset + 3] = 190;
+                } else if (demAspectVisible && Number.isFinite(aspect)) {
+                  const [red, green, blue] = hslToRgb(aspect, 0.78, 0.52);
+                  imageData.data[offset] = red;
+                  imageData.data[offset + 1] = green;
+                  imageData.data[offset + 2] = blue;
+                  imageData.data[offset + 3] = 190;
+                } else {
+                  imageData.data[offset + 3] = 0;
+                }
+              }
+              context.putImageData(imageData, 0, 0);
+              overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, {
+                opacity: 0.72,
+                interactive: false,
+                pane: 'demTerrainPane',
+              }));
+            }
+          }
+
+          if (demContoursVisible) {
+            const segments = generateTerrainContourSegments(grid, demContourInterval, 0, 250, 2500);
+            if (segments.length) {
+              const paths = segments.map((segment) => [
+                map.unproject(L.point(x * 256 + segment.start.x, y * 256 + segment.start.y), zoom),
+                map.unproject(L.point(x * 256 + segment.end.x, y * 256 + segment.end.y), zoom),
+              ] as L.LatLng[]);
+              overlays.addLayer(L.polyline(paths, {
+                color: '#f4d35e',
+                weight: 1,
+                opacity: 0.85,
+                interactive: false,
+                pane: 'demTerrainPane',
+              }));
+            }
+          }
+        } catch (error) {
+          if (active && requestId === demRenderRequestRef.current) {
+            console.warn(`DEM terrain tile ${zoom}/${x}/${y} unavailable:`, error);
+          }
+        }
+      }));
     };
 
     const scheduleRender = () => {
