@@ -631,6 +631,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     | null
   >(null);
   const demTileCacheRef = useRef<Map<string, TerrainGrid>>(new Map());
+  const [demCacheProgress, setDemCacheProgress] = useState<{ status: 'running' | 'done' | 'error'; completed: number; total: number; message?: string } | null>(null);
   const [demHillshadeVisible, setDemHillshadeVisible] = useState(false);
   const [demContoursVisible, setDemContoursVisible] = useState(false);
   const [demSlopeVisible, setDemSlopeVisible] = useState(false);
@@ -639,6 +640,56 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const demRenderRequestRef = useRef(0);
 
   const demIdentifyRequestRef = useRef(0);
+  const cacheVisibleDemArea = useCallback(async () => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
+    const worldTileCount = 2 ** zoom;
+    const bounds = map.getBounds();
+    const northWest = map.project(bounds.getNorthWest(), zoom);
+    const southEast = map.project(bounds.getSouthEast(), zoom);
+    const minX = Math.max(0, Math.floor(Math.min(northWest.x, southEast.x) / 256));
+    const maxX = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.x, southEast.x) / 256));
+    const minY = Math.max(0, Math.floor(Math.min(northWest.y, southEast.y) / 256));
+    const maxY = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.y, southEast.y) / 256));
+    const tiles: Array<{ x: number; y: number }> = [];
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) tiles.push({ x, y });
+    }
+    if (!tiles.length || tiles.length > 48) {
+      setDemCacheProgress({
+        status: 'error',
+        completed: 0,
+        total: tiles.length,
+        message: 'Aagga muuqda wuxuu ka kooban yahay tiles ka badan 48. Zoom ku soo dhawoow kadib isku day.',
+      });
+      return;
+    }
+
+    setDemCacheProgress({ status: 'running', completed: 0, total: tiles.length });
+    let completed = 0;
+    try {
+      for (const tile of tiles) {
+        await loadTerrariumGrid(zoom, tile.x, tile.y, demTileCacheRef.current);
+        completed += 1;
+        setDemCacheProgress({ status: 'running', completed, total: tiles.length });
+      }
+      setDemCacheProgress({
+        status: 'done',
+        completed,
+        total: tiles.length,
+        message: 'DEM tiles-ka shaashadda waa la kaydiyey; hadda offline ayaa laga akhrin karaa.',
+      });
+    } catch (error) {
+      setDemCacheProgress({
+        status: 'error',
+        completed,
+        total: tiles.length,
+        message: error instanceof Error ? error.message : 'DEM tiles lama kaydin karin.',
+      });
+    }
+  }, []);
+
   const updateDemIdentifyEnabled = useCallback((enabled: boolean) => {
     setDemIdentifyEnabled(enabled);
     setDemIdentifyResult(null);
@@ -6116,6 +6167,24 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <p className="text-[9px] opacity-65">Lakabyadani waxay daboolayaan DEM tiles-ka muuqda (ugu badnaan 12 tile mar kasta); dhaqaaji ama zoom garee map-ka si loo cusboonaysiiyo.</p>
                       </div>
                       <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => void cacheVisibleDemArea()}
+                          disabled={demCacheProgress?.status === 'running'}
+                          className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50"
+                        >
+                          {demCacheProgress?.status === 'running'
+                            ? `DEM offline cache: ${demCacheProgress.completed}/${demCacheProgress.total}`
+                            : 'Kaydi DEM area-da muuqda (offline)'}
+                        </button>
+                        {demCacheProgress && (
+                          <p className={`text-[9px] ${demCacheProgress.status === 'error' ? 'text-amber-500' : 'opacity-70'}`}>
+                            {demCacheProgress.status === 'running'
+                              ? `Kaydin socota: ${demCacheProgress.completed}/${demCacheProgress.total} tiles`
+                              : demCacheProgress.message}
+                          </p>
+                        )}
+                        <p className="text-[9px] opacity-60">Waxay kaydisaa DEM tiles-ka aagga hadda muuqda oo keliya; kayd joogto ah oo ugu badnaan 96 MB ah ayaa la isticmaalaa.</p>
                         <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
                           <span>DEM — Akhri joogga meesha la taabto</span>
                           <input type="checkbox" checked={demIdentifyEnabled} onChange={(e) => updateDemIdentifyEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
