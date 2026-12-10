@@ -12,6 +12,7 @@ import {
 } from '../utils/offlineRegionPackageEngine';
 import {
   deleteOfflineRegionPackage,
+  getOfflineRegionTile,
   downloadOfflineRegionPackage,
   getOfflineRegionPackageStorage,
   listOfflineRegionPackages,
