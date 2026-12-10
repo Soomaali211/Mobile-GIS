@@ -731,10 +731,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     let active = true;
     void Promise.all([listPmtilesRasterArchives(), getPmtilesRasterArchiveStorage()]).then(([archives, stats]) => {
       if (!active) return;
-      setPmtilesArchives(archives);
+      let orderedArchives = archives;
+      try {
+        const savedOrder = JSON.parse(localStorage.getItem('gis_pmtiles_archive_order') || '[]') as string[];
+        if (Array.isArray(savedOrder)) {
+          const positions = new Map(savedOrder.map((id, index) => [id, index]));
+          orderedArchives = [...archives].sort((a, b) =>
+            (positions.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+          );
+        }
+      } catch {}
+      setPmtilesArchives(orderedArchives);
       setPmtilesStorageStats(stats);
-      setPmtilesVisibility(Object.fromEntries(archives.map((archive) => [archive.id, true])));
-      setPmtilesOpacity(Object.fromEntries(archives.map((archive) => [archive.id, 85])));
+      setPmtilesVisibility(Object.fromEntries(orderedArchives.map((archive) => [archive.id, true])));
+      setPmtilesOpacity(Object.fromEntries(orderedArchives.map((archive) => [archive.id, 85])));
     });
     return () => { active = false; };
   }, []);
@@ -746,7 +756,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     setPmtilesImportStatus('PMTiles archive waa la hubinayaa…');
     try {
       const archive = await importPmtilesRasterArchive(file);
-      setPmtilesArchives((previous) => [archive, ...previous.filter((item) => item.id !== archive.id)]);
+      setPmtilesArchives((previous) => {
+        const next = [archive, ...previous.filter((item) => item.id !== archive.id)];
+        try { localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(next.map((item) => item.id))); } catch {}
+        return next;
+      });
       setPmtilesVisibility((previous) => ({ ...previous, [archive.id]: true }));
       setPmtilesOpacity((previous) => ({ ...previous, [archive.id]: 85 }));
       setPmtilesImportStatus(`Waa la import gareeyey: ${archive.name}`);
@@ -759,9 +773,26 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     }
   }, [refreshPmtilesStorageStats]);
 
+  const movePmtilesArchive = useCallback((archiveId: string, delta: -1 | 1) => {
+    setPmtilesArchives((previous) => {
+      const currentIndex = previous.findIndex((item) => item.id === archiveId);
+      const nextIndex = currentIndex + delta;
+      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= previous.length) return previous;
+      const next = [...previous];
+      const [item] = next.splice(currentIndex, 1);
+      next.splice(nextIndex, 0, item);
+      try { localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(next.map((archive) => archive.id))); } catch {}
+      return next;
+    });
+  }, []);
+
   const removePmtilesArchive = useCallback(async (archive: PmtilesRasterArchiveInfo) => {
     await deletePmtilesRasterArchive(archive.id);
-    setPmtilesArchives((previous) => previous.filter((item) => item.id !== archive.id));
+    setPmtilesArchives((previous) => {
+      const next = previous.filter((item) => item.id !== archive.id);
+      try { localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(next.map((item) => item.id))); } catch {}
+      return next;
+    });
     setPmtilesVisibility((previous) => {
       const next = { ...previous };
       delete next[archive.id];
@@ -1917,8 +1948,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const terrainPane = map.createPane('terrainPane');
     terrainPane.style.zIndex = '250';
     terrainPane.style.mixBlendMode = 'multiply';
-    const pmtilesRasterPane = map.createPane('pmtilesRasterPane');
-    pmtilesRasterPane.style.zIndex = '255';
     const demTerrainPane = map.createPane('demTerrainPane');
     demTerrainPane.style.zIndex = '270';
     const tileGroup = L.layerGroup().addTo(map);
@@ -2034,12 +2063,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     }
 
     const syncLayers = async () => {
-      for (const archiveInfo of pmtilesArchives) {
+      for (const [archiveIndex, archiveInfo] of pmtilesArchives.entries()) {
+        const paneName = `pmtilesRasterPane-${archiveInfo.id}`;
+        const pane = map.getPane(paneName) ?? map.createPane(paneName);
+        pane.style.zIndex = String(251 + Math.min(archiveIndex, 18));
         let layer = pmtilesLayersRef.current.get(archiveInfo.id);
         if (!layer) {
           const archive = await openStoredPmtilesRasterArchive(archiveInfo.id);
           if (!active || !archive) continue;
-          const paneName = 'pmtilesRasterPane';
           const raster = leafletRasterLayer(archive, {
             pane: paneName,
             minZoom: archiveInfo.minZoom,
@@ -6300,7 +6331,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         {pmtilesImportStatus && <p className="text-[9px] opacity-75">{pmtilesImportStatus}</p>}
                         <p className="text-[9px] opacity-60">Waxay taageertaa raster PNG/JPEG/WebP/AVIF oo keliya. Vector MVT looma furayo si aan MapLibre labaad loogu darin.</p>
                         <p className="text-[9px] opacity-60">Kaydka PMTiles: {pmtilesStorageStats.count} archive · {(pmtilesStorageStats.bytes / (1024 * 1024)).toFixed(1)} MB / 1 GB.</p>
-                        {pmtilesArchives.map((archive) => (
+                        {pmtilesArchives.map((archive, archiveIndex) => (
                           <div key={archive.id} className="rounded-lg border border-current/10 p-2 space-y-1.5">
                             <div className="flex items-start gap-2">
                               <input
@@ -6313,7 +6344,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                                 <div className="truncate text-[10px] font-semibold">{archive.name}</div>
                                 <div className="text-[9px] opacity-60">{(archive.size / (1024 * 1024)).toFixed(1)} MB · z{archive.minZoom}–{archive.maxZoom} · {archive.tileFormat.toUpperCase()}</div>
                               </div>
-                              <button type="button" onClick={() => void removePmtilesArchive(archive)} className="rounded px-1.5 py-1 text-[9px] text-rose-500">Ka saar</button>
+                              <span className="inline-flex items-center gap-0.5">
+                                <button type="button" aria-label="Kor u qaad raster archive" disabled={archiveIndex === 0} onClick={() => movePmtilesArchive(archive.id, -1)} className="rounded p-1 disabled:opacity-25"><ArrowUp className="h-3 w-3" /></button>
+                                <button type="button" aria-label="Hoos u dhig raster archive" disabled={archiveIndex === pmtilesArchives.length - 1} onClick={() => movePmtilesArchive(archive.id, 1)} className="rounded p-1 disabled:opacity-25"><ArrowDown className="h-3 w-3" /></button>
+                                <button type="button" onClick={() => void removePmtilesArchive(archive)} className="rounded px-1.5 py-1 text-[9px] text-rose-500">Ka saar</button>
+                              </span>
                             </div>
                             <div className="flex items-center justify-between text-[9px]">
                               <span>Opacity</span><span className="tabular-nums">{pmtilesOpacity[archive.id] ?? 85}%</span>
