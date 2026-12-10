@@ -117,7 +117,7 @@ export function computeHornTerrainMetrics(
       const a = at(x - 1, y - 1), b = at(x, y - 1), c = at(x + 1, y - 1);
       const d = at(x - 1, y),     f = at(x + 1, y);
       const g = at(x - 1, y + 1), h = at(x, y + 1), i = at(x + 1, y + 1);
-      if (![a, b, c, d, f, g, h, i].every(Number.isFinite)) continue;
+      if (![a, b, c, d, elevations[y * width + x], f, g, h, i].every(Number.isFinite)) continue;
 
       const dzdx = ((c + 2 * f + i) - (a + 2 * d + g)) / (8 * cellSizeXMetres);
       const dzdy = ((g + 2 * h + i) - (a + 2 * b + c)) / (8 * cellSizeYMetres);
