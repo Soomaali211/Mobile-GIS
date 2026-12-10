@@ -16,6 +16,8 @@ import {
   downloadOfflineRegionPackage,
   getOfflineRegionPackageStorage,
   listOfflineRegionPackages,
+  listOfflineRegionPendingPackages,
+  resumeOfflineRegionPackage,
   OFFLINE_REGION_MAX_TOTAL_BYTES,
   type OfflineRegionDownloadProgress,
   type OfflineRegionPackageInfo,
@@ -674,6 +676,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [offlineRegionSourceIds, setOfflineRegionSourceIds] = useState<string[]>(['dem-terrarium', 'opentopomap']);
   const [offlineRegionPlan, setOfflineRegionPlan] = useState<OfflineRegionPlan | null>(null);
   const [offlineRegionPackages, setOfflineRegionPackages] = useState<OfflineRegionPackageInfo[]>([]);
+  const [offlineRegionPendingPackages, setOfflineRegionPendingPackages] = useState<OfflineRegionPackageInfo[]>([]);
   const [offlineRegionVisibility, setOfflineRegionVisibility] = useState<Record<string, boolean>>({});
   const offlineRegionLayersRef = useRef<Map<string, L.Layer>>(new Map());
   const [offlineRegionStorage, setOfflineRegionStorage] = useState({ count: 0, bytes: 0, tileCount: 0 });
@@ -761,8 +764,13 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   }, [refreshDemCacheStats]);
 
   const refreshOfflineRegionPackages = useCallback(async () => {
-    const [packages, storage] = await Promise.all([listOfflineRegionPackages(), getOfflineRegionPackageStorage()]);
+    const [packages, pendingPackages, storage] = await Promise.all([
+      listOfflineRegionPackages(),
+      listOfflineRegionPendingPackages(),
+      getOfflineRegionPackageStorage(),
+    ]);
     setOfflineRegionPackages(packages);
+    setOfflineRegionPendingPackages(pendingPackages);
     setOfflineRegionVisibility((previous) => Object.fromEntries(
       packages.map((item) => [item.id, previous[item.id] ?? true]),
     ));
@@ -813,6 +821,35 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   }, [offlineRegionPlan, offlineRegionBusy, offlineRegionName, refreshOfflineRegionPackages]);
 
   const cancelOfflineRegionDownload = useCallback(() => { offlineRegionAbortRef.current?.abort(); }, []);
+
+  const resumeOfflineRegionDownload = useCallback(async (packageInfo: OfflineRegionPackageInfo) => {
+    if (offlineRegionBusy) return;
+    const controller = new AbortController();
+    offlineRegionAbortRef.current = controller;
+    setOfflineRegionBusy(true);
+    setOfflineRegionProgress({
+      packageId: packageInfo.id,
+      completedTiles: packageInfo.downloadedTiles,
+      totalTiles: packageInfo.totalTiles,
+      storedBytes: packageInfo.storedBytes,
+      currentSource: '',
+    });
+    setOfflineRegionStatus(`Soo dejinta “${packageInfo.name}” ayaa laga sii wadayaa…`);
+    try {
+      const completed = await resumeOfflineRegionPackage(packageInfo.id, {
+        signal: controller.signal,
+        onProgress: (progress) => setOfflineRegionProgress(progress),
+      });
+      setOfflineRegionStatus(`Package-ka “${completed.name}” waa la dhammeystiray.`);
+      await refreshOfflineRegionPackages();
+    } catch (error) {
+      setOfflineRegionStatus(error instanceof Error ? error.message : 'Package-ka dib loogama sii wadi karin.');
+      await refreshOfflineRegionPackages();
+    } finally {
+      offlineRegionAbortRef.current = null;
+      setOfflineRegionBusy(false);
+    }
+  }, [offlineRegionBusy, refreshOfflineRegionPackages]);
 
   const removeOfflineRegionPackage = useCallback(async (packageInfo: OfflineRegionPackageInfo) => {
     await deleteOfflineRegionPackage(packageInfo.id);
@@ -6676,6 +6713,13 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         )}
                         {offlineRegionStatus && <p className="text-[9px] opacity-75">{offlineRegionStatus}</p>}
                         <p className="text-[9px] opacity-60">Kaydka: {offlineRegionStorage.count} package · {formatOfflineBytes(offlineRegionStorage.bytes)} / {formatOfflineBytes(OFFLINE_REGION_MAX_TOTAL_BYTES)} guud · {offlineRegionStorage.tileCount.toLocaleString()} tiles. Xadka package kasta: 300 MB / 10,000 tiles.</p>
+                        {offlineRegionPendingPackages.map((item) => (
+                          <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 p-2 text-[9px]">
+                            <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{item.downloadedTiles.toLocaleString()}/{item.totalTiles.toLocaleString()} tiles · {formatOfflineBytes(item.storedBytes)} · {item.status === 'downloading' ? 'Soo dejin hakad gashay' : 'La hakiyey'}</span></span>
+                            <button type="button" disabled={offlineRegionBusy} onClick={() => void resumeOfflineRegionDownload(item)} className="shrink-0 rounded bg-emerald-600/15 px-2 py-1 text-emerald-600 disabled:opacity-40">Sii wad</button>
+                            <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                          </div>
+                        ))}
                         {offlineRegionPackages.map((item) => (
                           <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-current/10 p-2 text-[9px]">
                             <label className="flex min-w-0 items-center gap-2">
