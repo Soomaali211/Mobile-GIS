@@ -3,6 +3,7 @@ import {
   terrariumTileUrl,
   type TerrainGrid,
 } from './terrainElevationEngine';
+import { getStoredPmtilesTerrariumTile, listPmtilesRasterArchives } from './pmtilesRasterStorage';
 import {
   getOfflineRegionTile,
   listOfflineRegionPackages,
@@ -25,6 +26,28 @@ const MAX_TILE_BYTES = 2 * 1024 * 1024;
 let databasePromise: Promise<IDBDatabase | null> | null = null;
 let cacheGeneration = 0;
 const pendingTiles = new Map<string, Promise<TerrainGrid>>();
+let pmtilesInfoCache: Awaited<ReturnType<typeof listPmtilesRasterArchives>> | null = null;
+let pmtilesInfoCacheAt = 0;
+
+async function readPmtilesTerrariumTile(z: number, x: number, y: number): Promise<Blob | null> {
+  if (!pmtilesInfoCache || Date.now() - pmtilesInfoCacheAt > 1500) {
+    pmtilesInfoCache = await listPmtilesRasterArchives();
+    pmtilesInfoCacheAt = Date.now();
+  }
+  for (const archive of pmtilesInfoCache) {
+    if (archive.elevationEncoding !== 'terrarium' || z < archive.minZoom || z > archive.maxZoom) continue;
+    const [west, south, east, north] = archive.bounds;
+    const tileCount = 2 ** z;
+    const tileWest = (x / tileCount) * 360 - 180;
+    const tileEast = ((x + 1) / tileCount) * 360 - 180;
+    const tileNorth = (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / tileCount))) * 180) / Math.PI;
+    const tileSouth = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 1)) / tileCount))) * 180) / Math.PI;
+    if (tileEast <= west || tileWest >= east || tileNorth <= south || tileSouth >= north) continue;
+    const tile = await getStoredPmtilesTerrariumTile(archive.id, z, x, y);
+    if (tile) return tile;
+  }
+  return null;
+}
 
 function openDatabase(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -206,6 +229,9 @@ async function fetchTileBlob(z: number, x: number, y: number, generation: number
 
   const packaged = await readPackagedTerrariumTile(z, x, y);
   if (packaged) return packaged;
+
+  const pmtiles = await readPmtilesTerrariumTile(z, x, y);
+  if (pmtiles) return pmtiles;
 
   let response: Response;
   try {
