@@ -6329,10 +6329,10 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         <button
                           type="button"
                           onClick={() => pmtilesFileInputRef.current?.click()}
-                          disabled={pmtilesImporting}
+                          disabled={pmtilesImporting || !pmtilesArchivesLoaded}
                           className="w-full rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50"
                         >
-                          {pmtilesImporting ? 'PMTiles waa la import-gareynayaa…' : 'Import garee PMTiles raster file'}
+                          {!pmtilesArchivesLoaded ? 'Kaydka PMTiles waa la akhrinayaa…' : pmtilesImporting ? 'PMTiles waa la import-gareynayaa…' : 'Import garee PMTiles raster file'}
                         </button>
                         {pmtilesImportStatus && <p className="text-[9px] opacity-75">{pmtilesImportStatus}</p>}
                         <p className="text-[9px] opacity-60">Waxay taageertaa raster PNG/JPEG/WebP/AVIF oo keliya. Vector MVT looma furayo si aan MapLibre labaad loogu darin.</p>
