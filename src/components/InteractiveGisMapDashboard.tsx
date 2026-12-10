@@ -16,6 +16,7 @@ import {
   downloadOfflineRegionPackage,
   getOfflineRegionPackageStorage,
   listOfflineRegionPackages,
+  OFFLINE_REGION_MAX_TOTAL_BYTES,
   type OfflineRegionDownloadProgress,
   type OfflineRegionPackageInfo,
 } from '../utils/offlineRegionPackageStorage';
@@ -6674,7 +6675,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                           </div>
                         )}
                         {offlineRegionStatus && <p className="text-[9px] opacity-75">{offlineRegionStatus}</p>}
-                        <p className="text-[9px] opacity-60">Kaydka: {offlineRegionStorage.count} package · {formatOfflineBytes(offlineRegionStorage.bytes)} · {offlineRegionStorage.tileCount.toLocaleString()} tiles. Xadka package kasta: 300 MB / 10,000 tiles.</p>
+                        <p className="text-[9px] opacity-60">Kaydka: {offlineRegionStorage.count} package · {formatOfflineBytes(offlineRegionStorage.bytes)} / {formatOfflineBytes(OFFLINE_REGION_MAX_TOTAL_BYTES)} guud · {offlineRegionStorage.tileCount.toLocaleString()} tiles. Xadka package kasta: 300 MB / 10,000 tiles.</p>
                         {offlineRegionPackages.map((item) => (
                           <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-current/10 p-2 text-[9px]">
                             <label className="flex min-w-0 items-center gap-2">
