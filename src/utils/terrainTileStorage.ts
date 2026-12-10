@@ -3,6 +3,10 @@ import {
   terrariumTileUrl,
   type TerrainGrid,
 } from './terrainElevationEngine';
+import {
+  getOfflineRegionTile,
+  listOfflineRegionPackages,
+} from './offlineRegionPackageStorage';
 
 interface StoredTerrainTile {
   key: string;
@@ -168,10 +172,45 @@ async function writeCachedBlob(key: string, blob: Blob): Promise<void> {
   await trimCache(database);
 }
 
+async function readPackagedTerrariumTile(z: number, x: number, y: number): Promise<Blob | null> {
+  const packages = await listOfflineRegionPackages();
+  const tileCount = 2 ** z;
+  const longitude = ((x + 0.5) / tileCount) * 360 - 180;
+  const mercatorY = Math.PI * (1 - (2 * (y + 0.5)) / tileCount);
+  const latitude = (Math.atan(Math.sinh(mercatorY)) * 180) / Math.PI;
+
+  for (const packageInfo of packages) {
+    const source = packageInfo.sources.find((item) => item.id === 'dem-terrarium');
+    if (!source || z < packageInfo.minZoom) continue;
+    const sourceZoom = Math.min(z, packageInfo.maxZoom);
+    const scale = 2 ** (z - sourceZoom);
+    const sourceTile = {
+      z: sourceZoom,
+      x: Math.floor(x / scale),
+      y: Math.floor(y / scale),
+    };
+    const tileLongitude = ((sourceTile.x + 0.5) / (2 ** sourceZoom)) * 360 - 180;
+    const tileMercatorY = Math.PI * (1 - (2 * (sourceTile.y + 0.5)) / (2 ** sourceZoom));
+    const tileLatitude = (Math.atan(Math.sinh(tileMercatorY)) * 180) / Math.PI;
+    if (
+      longitude < packageInfo.bounds.west || longitude > packageInfo.bounds.east ||
+      latitude < packageInfo.bounds.south || latitude > packageInfo.bounds.north ||
+      tileLongitude < packageInfo.bounds.west || tileLongitude > packageInfo.bounds.east ||
+      tileLatitude < packageInfo.bounds.south || tileLatitude > packageInfo.bounds.north
+    ) continue;
+    const blob = await getOfflineRegionTile(packageInfo.id, source.id, sourceTile);
+    if (blob) return blob;
+  }
+  return null;
+}
+
 async function fetchTileBlob(z: number, x: number, y: number, generation: number): Promise<Blob> {
   const key = `terrarium-v1/${z}/${x}/${y}`;
   const cached = await readCachedBlob(key);
   if (cached) return cached;
+
+  const packaged = await readPackagedTerrariumTile(z, x, y);
+  if (packaged) return packaged;
 
   let response: Response;
   try {
