@@ -45,7 +45,7 @@ export interface OfflineRegionPackageInfo {
   storedBytes: number;
   createdAt: number;
   completedAt: number | null;
-  status: 'downloading' | 'complete';
+  status: 'downloading' | 'paused' | 'complete';
 }
 
 interface StoredPackageTile {
@@ -264,6 +264,117 @@ async function fetchAndStoreTile(
   return blob.size;
 }
 
+async function getStoredPackageTileKeys(packageId: string): Promise<{ keys: Set<string>; bytes: number }> {
+  const database = await openDatabase();
+  if (!database) throw new Error('IndexedDB lama heli karo.');
+  return new Promise((resolve, reject) => {
+    try {
+      const transaction = database.transaction(TILE_STORE, 'readonly');
+      const request = transaction.objectStore(TILE_STORE).index('packageId')
+        .getAll(IDBKeyRange.only(packageId)) as IDBRequest<StoredPackageTile[]>;
+      request.onsuccess = () => resolve({
+        keys: new Set(request.result.map((record) => record.key)),
+        bytes: request.result.reduce((sum, record) => sum + record.size, 0),
+      });
+      request.onerror = () => reject(request.error ?? new Error('Xogta package-ka lama akhrin karin.'));
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+async function runOfflineRegionPackageDownload(
+  info: OfflineRegionPackageInfo,
+  validatedPlan: OfflineRegionPlan,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (progress: OfflineRegionDownloadProgress) => void;
+  } = {},
+): Promise<OfflineRegionPackageInfo> {
+  const database = await openDatabase();
+  if (!database) throw new Error('IndexedDB lama heli karo qalabkan.');
+  const stored = await getStoredPackageTileKeys(info.id);
+  const tasks = validatedPlan.sources.flatMap((source) => {
+    const sourceTiles: XyzTileCoordinate[] = [];
+    for (let zoom = validatedPlan.minZoom; zoom <= validatedPlan.maxZoom; zoom += 1) {
+      sourceTiles.push(...getXyzTilesForBounds(validatedPlan.bounds, zoom));
+    }
+    return sourceTiles.map((tile) => ({ source, tile }));
+  });
+  const pendingTasks = tasks.filter(({ source, tile }) =>
+    !stored.keys.has(tileKey(info.id, source.id, tile)),
+  );
+  let nextIndex = 0;
+  let completedTiles = stored.keys.size;
+  let storedBytes = stored.bytes;
+  let firstError: unknown = null;
+  await writePackage({ ...info, status: 'downloading', downloadedTiles: completedTiles, storedBytes });
+
+  const worker = async () => {
+    while (true) {
+      if (firstError) return;
+      try {
+        throwIfAborted(options.signal);
+      } catch (error) {
+        firstError = error;
+        return;
+      }
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= pendingTasks.length) return;
+      const task = pendingTasks[index];
+      try {
+        const bytes = await fetchAndStoreTile(info.id, task.source, task.tile, options.signal);
+        completedTiles += 1;
+        storedBytes += bytes;
+        if (storedBytes > MAX_PACKAGE_BYTES) {
+          throw new RangeError('Xogta dhabta ah ee package-ku waxay dhaaftay xadka 300 MB.');
+        }
+        options.onProgress?.({
+          packageId: info.id,
+          completedTiles,
+          totalTiles: tasks.length,
+          storedBytes,
+          currentSource: task.source.name,
+        });
+      } catch (error) {
+        firstError = error;
+        return;
+      }
+    }
+  };
+
+  try {
+    await Promise.all(Array.from(
+      { length: Math.min(DOWNLOAD_CONCURRENCY, pendingTasks.length) },
+      () => worker(),
+    ));
+    if (firstError) throw firstError;
+    throwIfAborted(options.signal);
+    const complete: OfflineRegionPackageInfo = {
+      ...info,
+      downloadedTiles: tasks.length,
+      totalTiles: tasks.length,
+      storedBytes,
+      completedAt: Date.now(),
+      status: 'complete',
+    };
+    await writePackage(complete);
+    return complete;
+  } catch (error) {
+    const paused: OfflineRegionPackageInfo = {
+      ...info,
+      downloadedTiles: completedTiles,
+      totalTiles: tasks.length,
+      storedBytes,
+      completedAt: null,
+      status: 'paused',
+    };
+    await writePackage(paused).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function downloadOfflineRegionPackage(
   name: string,
   plan: OfflineRegionPlan,
@@ -286,7 +397,6 @@ export async function downloadOfflineRegionPackage(
     throw new RangeError('Package-kan qiyaastiisu waxay ka badan tahay xadka 300 MB.');
   }
   throwIfAborted(options.signal);
-
   if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
     const estimate = await navigator.storage.estimate().catch(() => null);
     if (estimate?.quota !== undefined && estimate.usage !== undefined) {
@@ -296,16 +406,14 @@ export async function downloadOfflineRegionPackage(
       }
     }
   }
-
   const database = await openDatabase();
   if (!database) throw new Error('IndexedDB lama heli karo qalabkan.');
   const currentStorage = await getOfflineRegionPackageStorage();
   if (currentStorage.bytes + validatedPlan.estimatedBytes > OFFLINE_REGION_MAX_TOTAL_BYTES) {
     throw new RangeError('Qiyaasta package-kan waxay dhaafaysaa xadka kaydka offline-ka ee guud (1 GB). Ka saar package hore ama yaree aagga/zoom-ka.');
   }
-  const packageId = makeId();
   const info: OfflineRegionPackageInfo = {
-    id: packageId,
+    id: makeId(),
     name: name.trim(),
     bounds: validatedPlan.bounds,
     minZoom: validatedPlan.minZoom,
@@ -319,92 +427,78 @@ export async function downloadOfflineRegionPackage(
     status: 'downloading',
   };
   await writePackage(info);
-
-  const tasks = validatedPlan.sources.flatMap((source) => {
-    const sourceTiles: XyzTileCoordinate[] = [];
-    for (let zoom = validatedPlan.minZoom; zoom <= validatedPlan.maxZoom; zoom += 1) {
-      sourceTiles.push(...getXyzTilesForBounds(validatedPlan.bounds, zoom));
-    }
-    return sourceTiles.map((tile) => ({ source, tile }));
-  });
-
-  let nextIndex = 0;
-  let completedTiles = 0;
-  let storedBytes = 0;
-  let firstError: unknown = null;
-  const worker = async () => {
-    while (true) {
-      if (firstError) return;
-      throwIfAborted(options.signal);
-      const index = nextIndex;
-      nextIndex += 1;
-      if (index >= tasks.length) return;
-      const task = tasks[index];
-      try {
-        const bytes = await fetchAndStoreTile(packageId, task.source, task.tile, options.signal);
-        completedTiles += 1;
-        if (storedBytes + bytes > MAX_PACKAGE_BYTES) {
-          throw new RangeError('Xogta dhabta ah ee package-ku waxay dhaaftay xadka 300 MB.');
-        }
-        storedBytes += bytes;
-        options.onProgress?.({
-          packageId,
-          completedTiles,
-          totalTiles: tasks.length,
-          storedBytes,
-          currentSource: task.source.name,
-        });
-      } catch (error) {
-        firstError = error;
-        return;
-      }
-    }
-  };
-
-  try {
-    await Promise.all(Array.from(
-      { length: Math.min(DOWNLOAD_CONCURRENCY, tasks.length) },
-      () => worker(),
-    ));
-    if (firstError) throw firstError;
-    throwIfAborted(options.signal);
-    const complete: OfflineRegionPackageInfo = {
-      ...info,
-      downloadedTiles: completedTiles,
-      storedBytes,
-      completedAt: Date.now(),
-      status: 'complete',
-    };
-    await writePackage(complete);
-    return complete;
-  } catch (error) {
-    await removePackageRecords(packageId);
-    throw error;
-  }
+  return runOfflineRegionPackageDownload(info, validatedPlan, options);
 }
 
-export async function listOfflineRegionPackages(): Promise<OfflineRegionPackageInfo[]> {
-  if (packageListCache && Date.now() - packageListCacheAt < 1500) {
-    return [...packageListCache];
+export async function resumeOfflineRegionPackage(
+  packageId: string,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (progress: OfflineRegionDownloadProgress) => void;
+  } = {},
+): Promise<OfflineRegionPackageInfo> {
+  const database = await openDatabase();
+  if (!database) throw new Error('IndexedDB lama heli karo qalabkan.');
+  const info = await new Promise<OfflineRegionPackageInfo | null>((resolve) => {
+    const request = database.transaction(PACKAGE_STORE, 'readonly')
+      .objectStore(PACKAGE_STORE).get(packageId);
+    request.onsuccess = () => resolve((request.result as OfflineRegionPackageInfo | undefined) ?? null);
+    request.onerror = () => resolve(null);
+  });
+  if (!info || info.status === 'complete') {
+    throw new Error('Package-kan lama helin ama hore ayuu u dhammaaday.');
   }
+  const validatedPlan = createOfflineRegionPlan(
+    info.bounds,
+    info.minZoom,
+    info.maxZoom,
+    info.sources,
+  );
+  if (validatedPlan.totalTiles !== info.totalTiles) {
+    throw new Error('Qorshaha package-ka lama waafajin karo xogtii hore; package-kan dib u samee.');
+  }
+  const stored = await getStoredPackageTileKeys(packageId);
+  if (stored.bytes > MAX_PACKAGE_BYTES) {
+    throw new RangeError('Xogta package-kan hore ayay uga badan tahay xadka 300 MB.');
+  }
+  const globalStorage = await getOfflineRegionPackageStorage();
+  if (globalStorage.bytes > OFFLINE_REGION_MAX_TOTAL_BYTES) {
+    throw new RangeError('Kaydka guud ee offline-ka wuxuu ka badan yahay xadka 1 GB.');
+  }
+  return runOfflineRegionPackageDownload(info, validatedPlan, options);
+}
+
+async function readOfflineRegionPackages(): Promise<OfflineRegionPackageInfo[]> {
   const database = await openDatabase();
   if (!database) return [];
   return new Promise((resolve) => {
     try {
       const request = database.transaction(PACKAGE_STORE, 'readonly')
         .objectStore(PACKAGE_STORE).getAll();
-      request.onsuccess = () => {
-        packageListCache = (request.result as OfflineRegionPackageInfo[])
-          .filter((record) => record.status === 'complete')
-          .sort((a, b) => b.createdAt - a.createdAt);
-        packageListCacheAt = Date.now();
-        resolve([...packageListCache]);
-      };
+      request.onsuccess = () => resolve(
+        (request.result as OfflineRegionPackageInfo[])
+          .sort((a, b) => b.createdAt - a.createdAt),
+      );
       request.onerror = () => resolve([]);
     } catch {
       resolve([]);
     }
   });
+}
+
+export async function listOfflineRegionPackages(): Promise<OfflineRegionPackageInfo[]> {
+  if (packageListCache && Date.now() - packageListCacheAt < 1500) {
+    return [...packageListCache];
+  }
+  packageListCache = (await readOfflineRegionPackages())
+    .filter((record) => record.status === 'complete');
+  packageListCacheAt = Date.now();
+  return [...packageListCache];
+}
+
+export async function listOfflineRegionPendingPackages(): Promise<OfflineRegionPackageInfo[]> {
+  return (await readOfflineRegionPackages())
+    .filter((record) => record.status !== 'complete');
 }
 
 export async function getOfflineRegionTile(
