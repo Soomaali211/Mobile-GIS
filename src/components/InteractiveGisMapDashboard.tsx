@@ -1,5 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { leafletRasterLayer } from 'pmtiles';
+import { deletePmtilesRasterArchive, getPmtilesRasterArchiveStorage, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
+import { addTerrainGridNeighbourHalo, computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
+import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
+import { createRasterLayerState, getOrderedRasterLayers, moveRasterLayer } from '../utils/rasterLayerManager';
+import {
+  createOfflineRegionPlan,
+  formatOfflineBytes,
+  type OfflineRegionPlan,
+  type OfflineTileSource,
+} from '../utils/offlineRegionPackageEngine';
+import {
+  deleteOfflineRegionPackage,
+  getOfflineRegionTile,
+  downloadOfflineRegionPackage,
+  getOfflineRegionPackageStorage,
+  listOfflineRegionPackages,
+  listOfflineRegionPendingPackages,
+  resumeOfflineRegionPackage,
+  OFFLINE_REGION_MAX_TOTAL_BYTES,
+  type OfflineRegionDownloadProgress,
+  type OfflineRegionPackageInfo,
+} from '../utils/offlineRegionPackageStorage';
 import {
   ArrowDown,
   ArrowUp,
@@ -125,8 +148,19 @@ export type BasemapMode =
   | 'google_satellite'
   | 'satellite'
   | 'osm'
+  | 'topographic'
   | 'paper_pdf'
   | 'offline_vector';
+type HillshadeBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten';
+type RasterOverlayKey = 'topographic' | 'hillshade';
+const DEFAULT_RASTER_OVERLAY_ORDER: RasterOverlayKey[] = ['topographic', 'hillshade'];
+
+const OFFLINE_REGION_TILE_SOURCES: OfflineTileSource[] = [
+  { id: 'dem-terrarium', name: 'DEM (Terrarium)', urlTemplate: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', attribution: 'AWS Terrain Tiles (Terrarium); source terms apply.', estimatedTileBytes: 28_000 },
+  { id: 'opentopomap', name: 'Topographic (OpenTopoMap)', urlTemplate: 'https://tile.opentopomap.org/{z}/{x}/{y}.png', attribution: 'Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA).', estimatedTileBytes: 35_000 },
+  { id: 'esri-hillshade', name: 'Hillshade (Esri)', urlTemplate: 'https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', attribution: 'Sources: Esri and the GIS User Community.', estimatedTileBytes: 24_000 },
+  { id: 'esri-imagery', name: 'Satellite imagery (Esri)', urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attribution: 'Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community.', estimatedTileBytes: 55_000 },
+];
 export type MapCartographicStyle = 'nashqad' | 'layout11' | 'heerarka' | 'inheritance';
 export type MapQuickPlotFilter =
   | 'all'
@@ -421,7 +455,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const saved = localStorage.getItem('beeraha_basemap_mode') as BasemapMode | null;
       if (
         saved &&
-        ['google_satellite', 'satellite', 'osm', 'paper_pdf', 'offline_vector'].includes(saved)
+        ['google_satellite', 'satellite', 'osm', 'topographic', 'paper_pdf', 'offline_vector'].includes(saved)
       ) {
         return saved;
       }
@@ -494,9 +528,512 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       // Ignore
     }
   }, []);
+  const [topographicOverlayEnabled, setTopographicOverlayEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('gis_topographic_overlay') === 'true'; } catch { return false; }
+  });
+  const [topographicOverlayOpacity, setTopographicOverlayOpacity] = useState<number>(() => {
+    try { const raw = localStorage.getItem('gis_topographic_opacity'); const v = raw === null ? 55 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 55; } catch { return 55; }
+  });
+  const updateTopographicOverlay = useCallback((enabled: boolean) => {
+    setTopographicOverlayEnabled(enabled);
+    try { localStorage.setItem('gis_topographic_overlay', String(enabled)); } catch {}
+  }, []);
+  const updateTopographicOpacity = useCallback((value: number) => {
+    const safe = Math.max(0, Math.min(100, value));
+    setTopographicOverlayOpacity(safe);
+    try { localStorage.setItem('gis_topographic_opacity', String(safe)); } catch {}
+  }, []);
+  const [hillshadeEnabled, setHillshadeEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('gis_hillshade_enabled') === 'true'; } catch { return false; }
+  });
+  const [hillshadeOpacity, setHillshadeOpacity] = useState<number>(() => {
+    try {
+      const stored = localStorage.getItem('gis_hillshade_opacity');
+      if (stored === null) return 55;
+      const value = Number(stored);
+      return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 55;
+    } catch { return 55; }
+  });
+  const updateHillshadeEnabled = useCallback((enabled: boolean) => {
+    setHillshadeEnabled(enabled);
+    try { localStorage.setItem('gis_hillshade_enabled', String(enabled)); } catch {}
+  }, []);
+  const updateHillshadeOpacity = useCallback((value: number) => {
+    const safeValue = Math.max(0, Math.min(100, value));
+    setHillshadeOpacity(safeValue);
+    try { localStorage.setItem('gis_hillshade_opacity', String(safeValue)); } catch {}
+  }, []);
+  const [rasterOverlayOrder, setRasterOverlayOrder] = useState<RasterOverlayKey[]>(() => {
+    try {
+      const saved = localStorage.getItem('gis_raster_overlay_order');
+      if (!saved) return DEFAULT_RASTER_OVERLAY_ORDER;
+      const parsed = JSON.parse(saved) as unknown;
+      if (!Array.isArray(parsed)) return DEFAULT_RASTER_OVERLAY_ORDER;
+      const valid = parsed.filter((key): key is RasterOverlayKey => key === 'topographic' || key === 'hillshade');
+      return [...new Set(valid), ...DEFAULT_RASTER_OVERLAY_ORDER.filter((key) => !valid.includes(key))];
+    } catch { return DEFAULT_RASTER_OVERLAY_ORDER; }
+  });
+  const moveRasterOverlay = useCallback((key: RasterOverlayKey, delta: -1 | 1) => {
+    setRasterOverlayOrder((previous) => {
+      const currentIndex = previous.indexOf(key);
+      const nextIndex = currentIndex + delta;
+      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= previous.length) return previous;
+      const next = [...previous];
+      const [item] = next.splice(currentIndex, 1);
+      next.splice(nextIndex, 0, item);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('gis_raster_overlay_order', JSON.stringify(rasterOverlayOrder)); } catch {}
+  }, [rasterOverlayOrder]);
+  const [hillshadeBlendMode, setHillshadeBlendMode] = useState<HillshadeBlendMode>(() => {
+    try {
+      const saved = localStorage.getItem('gis_hillshade_blend') as HillshadeBlendMode | null;
+      return saved && ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'darken', 'lighten'].includes(saved) ? saved : 'multiply';
+    } catch { return 'multiply'; }
+  });
+  const [basemapBrightness, setBasemapBrightness] = useState<number>(() => {
+    try { const raw = localStorage.getItem('gis_basemap_brightness'); const v = raw === null ? 100 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100; } catch { return 100; }
+  });
+  const [basemapContrast, setBasemapContrast] = useState<number>(() => {
+    try { const raw = localStorage.getItem('gis_basemap_contrast'); const v = raw === null ? 100 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100; } catch { return 100; }
+  });
+  const [basemapSaturation, setBasemapSaturation] = useState<number>(() => {
+    try { const raw = localStorage.getItem('gis_basemap_saturation'); const v = raw === null ? 100 : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100; } catch { return 100; }
+  });
+  const updateBasemapFilter = useCallback((kind: 'brightness' | 'contrast' | 'saturation', value: number) => {
+    const safe = Math.max(0, Math.min(200, value));
+    if (kind === 'brightness') setBasemapBrightness(safe);
+    else if (kind === 'contrast') setBasemapContrast(safe);
+    else setBasemapSaturation(safe);
+    try { localStorage.setItem(`gis_basemap_${kind}`, String(safe)); } catch {}
+  }, []);
+  const updateHillshadeBlendMode = useCallback((mode: HillshadeBlendMode) => {
+    setHillshadeBlendMode(mode);
+    try { localStorage.setItem('gis_hillshade_blend', mode); } catch {}
+  }, []);
+  const applyMapAppearancePreset = useCallback((preset: 'natural' | 'satellite_terrain' | 'relief') => {
+    const values = preset === 'natural'
+      ? { brightness: 100, contrast: 100, saturation: 100, topo: false, topoOpacity: 55, hillshade: false, hillshadeOpacity: 55, blend: 'multiply' as HillshadeBlendMode }
+      : preset === 'satellite_terrain'
+      ? { brightness: 105, contrast: 110, saturation: 90, topo: true, topoOpacity: 35, hillshade: true, hillshadeOpacity: 45, blend: 'multiply' as HillshadeBlendMode }
+      : { brightness: 95, contrast: 115, saturation: 75, topo: true, topoOpacity: 55, hillshade: true, hillshadeOpacity: 65, blend: 'multiply' as HillshadeBlendMode };
+    updateBasemapFilter('brightness', values.brightness);
+    updateBasemapFilter('contrast', values.contrast);
+    updateBasemapFilter('saturation', values.saturation);
+    updateTopographicOverlay(values.topo);
+    updateTopographicOpacity(values.topoOpacity);
+    updateHillshadeEnabled(values.hillshade);
+    updateHillshadeOpacity(values.hillshadeOpacity);
+    updateHillshadeBlendMode(values.blend);
+  }, [updateBasemapFilter, updateTopographicOverlay, updateTopographicOpacity, updateHillshadeEnabled, updateHillshadeOpacity, updateHillshadeBlendMode]);
+  useEffect(() => {
+    const pane = leafletMapRef.current?.getPane('terrainPane');
+    if (pane) pane.style.mixBlendMode = hillshadeBlendMode;
+  }, [hillshadeBlendMode]);
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const topographicPane = map.getPane('topographicPane');
+    const terrainPane = map.getPane('terrainPane');
+    const orderIndex = (key: RasterOverlayKey) => rasterOverlayOrder.indexOf(key);
+    if (topographicPane) topographicPane.style.zIndex = String(220 + orderIndex('topographic') * 10);
+    if (terrainPane) terrainPane.style.zIndex = String(220 + orderIndex('hillshade') * 10);
+  }, [rasterOverlayOrder]);
+  useEffect(() => {
+    const pane = leafletMapRef.current?.getPane('basemapPane');
+    if (pane) pane.style.filter = `brightness(${basemapBrightness}%) contrast(${basemapContrast}%) saturate(${basemapSaturation}%)`;
+  }, [basemapBrightness, basemapContrast, basemapSaturation]);
   const [tileOfflineFallbackNotice, setTileOfflineFallbackNotice] = useState<boolean>(false);
   const [isLoadingTiles, setIsLoadingTiles] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(17);
+  const [pmtilesArchives, setPmtilesArchives] = useState<PmtilesRasterArchiveInfo[]>([]);
+  const [pmtilesVisibility, setPmtilesVisibility] = useState<Record<string, boolean>>({});
+  const [pmtilesOpacity, setPmtilesOpacity] = useState<Record<string, number>>({});
+  const [pmtilesImportStatus, setPmtilesImportStatus] = useState<string | null>(null);
+  const [pmtilesStorageStats, setPmtilesStorageStats] = useState<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
+  const [pmtilesImporting, setPmtilesImporting] = useState(false);
+  const [pmtilesArchivesLoaded, setPmtilesArchivesLoaded] = useState(false);
+  const pmtilesFileInputRef = useRef<HTMLInputElement>(null);
+  const pmtilesLayersRef = useRef<Map<string, L.Layer>>(new Map());
+
+  const [demIdentifyEnabled, setDemIdentifyEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('gis_dem_identify_enabled') === 'true'; } catch { return false; }
+  });
+  const [demIdentifyResult, setDemIdentifyResult] = useState<
+    | { status: 'loading'; lat: number; lng: number }
+    | { status: 'ready'; lat: number; lng: number; elevation: number; zoom: number }
+    | { status: 'nodata' | 'error'; lat: number; lng: number; message: string }
+    | null
+  >(null);
+  const demTileCacheRef = useRef<Map<string, TerrainGrid>>(new Map());
+  const [demCacheProgress, setDemCacheProgress] = useState<{ status: 'running' | 'done' | 'error'; completed: number; total: number; message?: string } | null>(null);
+  const [demCacheStats, setDemCacheStats] = useState<{ tileCount: number; bytes: number }>({ tileCount: 0, bytes: 0 });
+  const [demCacheClearing, setDemCacheClearing] = useState(false);
+  const [offlineRegionName, setOfflineRegionName] = useState('Aagga cusub');
+  const [offlineRegionMinZoom, setOfflineRegionMinZoom] = useState(10);
+  const [offlineRegionMaxZoom, setOfflineRegionMaxZoom] = useState(13);
+  const [offlineRegionSourceIds, setOfflineRegionSourceIds] = useState<string[]>(['dem-terrarium', 'opentopomap']);
+  const [offlineRegionPlan, setOfflineRegionPlan] = useState<OfflineRegionPlan | null>(null);
+  const [offlineRegionPackages, setOfflineRegionPackages] = useState<OfflineRegionPackageInfo[]>([]);
+  const [offlineRegionPendingPackages, setOfflineRegionPendingPackages] = useState<OfflineRegionPackageInfo[]>([]);
+  const [offlineRegionVisibility, setOfflineRegionVisibility] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gis_offline_region_visibility') || '{}') as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === 'boolean'));
+    } catch {
+      return {};
+    }
+  });
+  const [offlineRegionOpacity, setOfflineRegionOpacity] = useState<Record<string, number>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gis_offline_region_opacity') || '{}') as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(saved).filter(([, value]) =>
+        typeof value === 'number' && Number.isFinite(value),
+      ).map(([id, value]) => [id, Math.min(100, Math.max(0, value as number))]));
+    } catch {
+      return {};
+    }
+  });
+  const [offlineRegionOrder, setOfflineRegionOrder] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gis_offline_region_order') || '[]');
+      return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const offlineRegionLayersRef = useRef<Map<string, L.Layer>>(new Map());
+  const [offlineRegionStorage, setOfflineRegionStorage] = useState({ count: 0, bytes: 0, tileCount: 0 });
+  const [offlineRegionProgress, setOfflineRegionProgress] = useState<OfflineRegionDownloadProgress | null>(null);
+  const [offlineRegionStatus, setOfflineRegionStatus] = useState<string | null>(null);
+  const [offlineRegionBusy, setOfflineRegionBusy] = useState(false);
+  const offlineRegionAbortRef = useRef<AbortController | null>(null);
+  const [demHillshadeVisible, setDemHillshadeVisible] = useState(false);
+  const [demContoursVisible, setDemContoursVisible] = useState(false);
+  const [demSlopeVisible, setDemSlopeVisible] = useState(false);
+  const [demAspectVisible, setDemAspectVisible] = useState(false);
+  const [demContourInterval, setDemContourInterval] = useState(20);
+  const demRenderRequestRef = useRef(0);
+
+  const demIdentifyRequestRef = useRef(0);
+  const refreshDemCacheStats = useCallback(async () => {
+    setDemCacheStats(await getTerrariumTileCacheStats());
+  }, []);
+
+  useEffect(() => {
+    void refreshDemCacheStats();
+  }, [refreshDemCacheStats]);
+
+  const clearDemCache = useCallback(async () => {
+    setDemCacheClearing(true);
+    try {
+      await clearTerrariumTileCache();
+      demTileCacheRef.current.clear();
+      setDemCacheStats({ tileCount: 0, bytes: 0 });
+      setDemCacheProgress(null);
+    } finally {
+      setDemCacheClearing(false);
+    }
+  }, []);
+
+  const cacheVisibleDemArea = useCallback(async () => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
+    const worldTileCount = 2 ** zoom;
+    const bounds = map.getBounds();
+    const northWest = map.project(bounds.getNorthWest(), zoom);
+    const southEast = map.project(bounds.getSouthEast(), zoom);
+    const minX = Math.max(0, Math.floor(Math.min(northWest.x, southEast.x) / 256));
+    const maxX = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.x, southEast.x) / 256));
+    const minY = Math.max(0, Math.floor(Math.min(northWest.y, southEast.y) / 256));
+    const maxY = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.y, southEast.y) / 256));
+    const tiles: Array<{ x: number; y: number }> = [];
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) tiles.push({ x, y });
+    }
+    if (!tiles.length || tiles.length > 48) {
+      setDemCacheProgress({
+        status: 'error',
+        completed: 0,
+        total: tiles.length,
+        message: 'Aagga muuqda wuxuu ka kooban yahay tiles ka badan 48. Zoom ku soo dhawoow kadib isku day.',
+      });
+      return;
+    }
+
+    setDemCacheProgress({ status: 'running', completed: 0, total: tiles.length });
+    let completed = 0;
+    try {
+      for (const tile of tiles) {
+        await loadTerrariumGrid(zoom, tile.x, tile.y, demTileCacheRef.current);
+        completed += 1;
+        setDemCacheProgress({ status: 'running', completed, total: tiles.length });
+      }
+      setDemCacheProgress({
+        status: 'done',
+        completed,
+        total: tiles.length,
+        message: 'DEM tiles-ka waa la soo dejiyey. Offline waxay u shaqaynayaan marka kaydka IndexedDB uu taageero oo uu aqbalo xogta; tirada kaydsan hoos ayaa lagu muujiyey.',
+      });
+      await refreshDemCacheStats();
+    } catch (error) {
+      setDemCacheProgress({
+        status: 'error',
+        completed,
+        total: tiles.length,
+        message: error instanceof Error ? error.message : 'DEM tiles lama kaydin karin.',
+      });
+    }
+  }, [refreshDemCacheStats]);
+
+  const refreshOfflineRegionPackages = useCallback(async () => {
+    const [packages, pendingPackages, storage] = await Promise.all([
+      listOfflineRegionPackages(),
+      listOfflineRegionPendingPackages(),
+      getOfflineRegionPackageStorage(),
+    ]);
+    setOfflineRegionPackages(packages);
+    setOfflineRegionPendingPackages(pendingPackages);
+    setOfflineRegionOrder((previous) => [
+      ...previous.filter((id) => packages.some((item) => item.id === id)),
+      ...packages.map((item) => item.id).filter((id) => !previous.includes(id)),
+    ]);
+    setOfflineRegionVisibility((previous) => Object.fromEntries(
+      packages.map((item) => [item.id, previous[item.id] ?? true]),
+    ));
+    setOfflineRegionStorage(storage);
+  }, []);
+
+  const moveOfflineRegionPackage = useCallback((packageId: string, direction: -1 | 1) => {
+    setOfflineRegionOrder((previous) => {
+      const definitions = offlineRegionPackages.map((item) => ({
+        id: item.id,
+        name: item.name,
+        kind: 'offline-region' as const,
+      }));
+      const normalized = getOrderedRasterLayers(definitions, {
+        order: previous,
+        preferences: {},
+      }).map((item) => item.id);
+      return moveRasterLayer(
+        { order: normalized, preferences: {} },
+        packageId,
+        direction < 0 ? 'up' : 'down',
+      ).order;
+    });
+  }, [offlineRegionPackages]);
+
+  useEffect(() => { void refreshOfflineRegionPackages(); }, [refreshOfflineRegionPackages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_offline_region_opacity', JSON.stringify(offlineRegionOpacity));
+    } catch {
+      // Ignore storage errors; current session opacity still works.
+    }
+  }, [offlineRegionOpacity]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_offline_region_visibility', JSON.stringify(offlineRegionVisibility));
+    } catch {
+      // Ignore storage errors; current session visibility still works.
+    }
+  }, [offlineRegionVisibility]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_offline_region_order', JSON.stringify(offlineRegionOrder));
+    } catch {
+      // Ignore storage errors; current session ordering still works.
+    }
+  }, [offlineRegionOrder]);
+
+  const prepareOfflineRegionPlan = useCallback(() => {
+    const map = leafletMapRef.current;
+    if (!map) { setOfflineRegionStatus('Khariidaddu wali diyaar ma aha.'); return; }
+    const bounds = map.getBounds();
+    const selectedSources = OFFLINE_REGION_TILE_SOURCES.filter((source) => offlineRegionSourceIds.includes(source.id));
+    try {
+      const plan = createOfflineRegionPlan({
+        west: bounds.getWest(), south: bounds.getSouth(), east: bounds.getEast(), north: bounds.getNorth(),
+      }, offlineRegionMinZoom, offlineRegionMaxZoom, selectedSources);
+      setOfflineRegionPlan(plan);
+      setOfflineRegionStatus(null);
+    } catch (error) {
+      setOfflineRegionPlan(null);
+      setOfflineRegionStatus(error instanceof Error ? error.message : 'Qorshaha offline lama xisaabin karin.');
+    }
+  }, [offlineRegionSourceIds, offlineRegionMinZoom, offlineRegionMaxZoom]);
+
+  const startOfflineRegionDownload = useCallback(async () => {
+    if (!offlineRegionPlan || offlineRegionBusy) return;
+    const controller = new AbortController();
+    offlineRegionAbortRef.current = controller;
+    setOfflineRegionBusy(true);
+    setOfflineRegionProgress({ packageId: '', completedTiles: 0, totalTiles: offlineRegionPlan.totalTiles, storedBytes: 0, currentSource: '' });
+    setOfflineRegionStatus('Soo dejinta package-ka ayaa bilaabatay…');
+    try {
+      const completed = await downloadOfflineRegionPackage(offlineRegionName, offlineRegionPlan, {
+        signal: controller.signal,
+        onProgress: (progress) => setOfflineRegionProgress(progress),
+      });
+      setOfflineRegionStatus(`Package-ka “${completed.name}” waa la kaydiyey.`);
+      setOfflineRegionPlan(null);
+      await refreshOfflineRegionPackages();
+    } catch (error) {
+      setOfflineRegionStatus(error instanceof Error ? error.message : 'Package-ka lama soo dejin karin.');
+      await refreshOfflineRegionPackages();
+    } finally {
+      offlineRegionAbortRef.current = null;
+      setOfflineRegionBusy(false);
+    }
+  }, [offlineRegionPlan, offlineRegionBusy, offlineRegionName, refreshOfflineRegionPackages]);
+
+  const cancelOfflineRegionDownload = useCallback(() => { offlineRegionAbortRef.current?.abort(); }, []);
+
+  const resumeOfflineRegionDownload = useCallback(async (packageInfo: OfflineRegionPackageInfo) => {
+    if (offlineRegionBusy) return;
+    const controller = new AbortController();
+    offlineRegionAbortRef.current = controller;
+    setOfflineRegionBusy(true);
+    setOfflineRegionProgress({
+      packageId: packageInfo.id,
+      completedTiles: packageInfo.downloadedTiles,
+      totalTiles: packageInfo.totalTiles,
+      storedBytes: packageInfo.storedBytes,
+      currentSource: '',
+    });
+    setOfflineRegionStatus(`Soo dejinta “${packageInfo.name}” ayaa laga sii wadayaa…`);
+    try {
+      const completed = await resumeOfflineRegionPackage(packageInfo.id, {
+        signal: controller.signal,
+        onProgress: (progress) => setOfflineRegionProgress(progress),
+      });
+      setOfflineRegionStatus(`Package-ka “${completed.name}” waa la dhammeystiray.`);
+      await refreshOfflineRegionPackages();
+    } catch (error) {
+      setOfflineRegionStatus(error instanceof Error ? error.message : 'Package-ka dib loogama sii wadi karin.');
+      await refreshOfflineRegionPackages();
+    } finally {
+      offlineRegionAbortRef.current = null;
+      setOfflineRegionBusy(false);
+    }
+  }, [offlineRegionBusy, refreshOfflineRegionPackages]);
+
+  const removeOfflineRegionPackage = useCallback(async (packageInfo: OfflineRegionPackageInfo) => {
+    await deleteOfflineRegionPackage(packageInfo.id);
+    setOfflineRegionStatus(`Package-ka “${packageInfo.name}” waa laga saaray.`);
+    await refreshOfflineRegionPackages();
+  }, [refreshOfflineRegionPackages]);
+
+  useEffect(() => {
+    if (!pmtilesArchivesLoaded) return;
+    try {
+      localStorage.setItem('gis_pmtiles_archive_order', JSON.stringify(pmtilesArchives.map((archive) => archive.id)));
+    } catch {}
+  }, [pmtilesArchives, pmtilesArchivesLoaded]);
+
+  const refreshPmtilesStorageStats = useCallback(async () => {
+    setPmtilesStorageStats(await getPmtilesRasterArchiveStorage());
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([listPmtilesRasterArchives(), getPmtilesRasterArchiveStorage()]).then(([archives, stats]) => {
+      if (!active) return;
+      let orderedArchives = archives;
+      try {
+        const savedOrder = JSON.parse(localStorage.getItem('gis_pmtiles_archive_order') || '[]') as string[];
+        if (Array.isArray(savedOrder)) {
+          const positions = new Map<string, number>(savedOrder.map((id, index) => [id, index] as const));
+          orderedArchives = [...archives].sort((a, b) =>
+            (positions.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+          );
+        }
+      } catch {}
+      setPmtilesArchives(orderedArchives);
+      setPmtilesStorageStats(stats);
+      setPmtilesVisibility(Object.fromEntries(orderedArchives.map((archive) => [archive.id, true])));
+      setPmtilesOpacity(Object.fromEntries(orderedArchives.map((archive) => [archive.id, 85])));
+      setPmtilesArchivesLoaded(true);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const handlePmtilesImport = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setPmtilesImporting(true);
+    setPmtilesImportStatus('PMTiles archive waa la hubinayaa…');
+    try {
+      const archive = await importPmtilesRasterArchive(file);
+      setPmtilesArchives((previous) => {
+        const next = [archive, ...previous.filter((item) => item.id !== archive.id)];
+          return next;
+      });
+      setPmtilesVisibility((previous) => ({ ...previous, [archive.id]: true }));
+      setPmtilesOpacity((previous) => ({ ...previous, [archive.id]: 85 }));
+      setPmtilesImportStatus(`Waa la import gareeyey: ${archive.name}`);
+      await refreshPmtilesStorageStats();
+    } catch (error) {
+      setPmtilesImportStatus(error instanceof Error ? error.message : 'PMTiles lama import-gareyn karin.');
+    } finally {
+      setPmtilesImporting(false);
+      event.target.value = '';
+    }
+  }, [refreshPmtilesStorageStats]);
+
+  const movePmtilesArchive = useCallback((archiveId: string, delta: -1 | 1) => {
+    setPmtilesArchives((previous) => {
+      const definitions = previous.map((archive) => ({
+        id: archive.id,
+        name: archive.name,
+        kind: 'pmtiles' as const,
+        defaultVisible: true,
+        defaultOpacity: 85,
+      }));
+      const state = createRasterLayerState(definitions, {
+        order: previous.map((archive) => archive.id),
+        preferences: Object.fromEntries(previous.map((archive) => [archive.id, {
+          visible: pmtilesVisibility[archive.id] !== false,
+          opacity: pmtilesOpacity[archive.id] ?? 85,
+        }])),
+      });
+      const moved = moveRasterLayer(state, archiveId, delta < 0 ? 'up' : 'down');
+      return getOrderedRasterLayers(definitions, moved).map((definition) =>
+        previous.find((archive) => archive.id === definition.id)!,
+      );
+    });
+  }, [pmtilesVisibility, pmtilesOpacity]);
+
+  const removePmtilesArchive = useCallback(async (archive: PmtilesRasterArchiveInfo) => {
+    await deletePmtilesRasterArchive(archive.id);
+    setPmtilesArchives((previous) => {
+      const next = previous.filter((item) => item.id !== archive.id);
+      return next;
+    });
+    setPmtilesVisibility((previous) => {
+      const next = { ...previous };
+      delete next[archive.id];
+      return next;
+    });
+    setPmtilesOpacity((previous) => {
+      const next = { ...previous };
+      delete next[archive.id];
+      return next;
+    });
+    await refreshPmtilesStorageStats();
+  }, [refreshPmtilesStorageStats]);
+
+  const updateDemIdentifyEnabled = useCallback((enabled: boolean) => {
+    setDemIdentifyEnabled(enabled);
+    setDemIdentifyResult(null);
+    try { localStorage.setItem('gis_dem_identify_enabled', String(enabled)); } catch {}
+  }, []);
 
   const unifiedMetrics = useMemo(
     () => computeUnifiedFarmMetrics(subdivisionState, subdivisionResult, currentHasMap),
@@ -1609,6 +2146,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       hasRestoredSavedCameraRef.current = true;
     }
 
+    // PMTiles' Leaflet adapter reads Leaflet from the browser global.
+    (window as unknown as { L?: typeof L }).L = L;
+
     const map = L.map(mapContainerRef.current, {
       center: initCam.center,
       zoom: initCam.zoom,
@@ -1620,6 +2160,19 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       zoomDelta: 0.5,
     });
 
+    const basemapPane = map.createPane('basemapPane');
+    basemapPane.style.zIndex = '200';
+    basemapPane.style.filter = `brightness(${basemapBrightness}%) contrast(${basemapContrast}%) saturate(${basemapSaturation}%)`;
+    const labelPane = map.createPane('labelPane');
+    labelPane.style.zIndex = '210';
+    const topographicPane = map.createPane('topographicPane');
+    topographicPane.style.zIndex = '220';
+    topographicPane.style.mixBlendMode = 'multiply';
+    const terrainPane = map.createPane('terrainPane');
+    terrainPane.style.zIndex = '250';
+    terrainPane.style.mixBlendMode = 'multiply';
+    const demTerrainPane = map.createPane('demTerrainPane');
+    demTerrainPane.style.zIndex = '270';
     const tileGroup = L.layerGroup().addTo(map);
     const overlayGroup = L.layerGroup().addTo(map);
     const gpsGroup = L.layerGroup().addTo(map);
@@ -1717,7 +2270,451 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     };
   }, [getInitialCamera]);
 
+
+  // Restore and synchronize locally imported raster PMTiles on the Leaflet map.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    let active = true;
+    const pmtilesRasterDefinitions = pmtilesArchives.map((archive) => ({
+      id: archive.id,
+      name: archive.name,
+      kind: 'pmtiles' as const,
+      defaultVisible: true,
+      defaultOpacity: 85,
+    }));
+    const pmtilesRasterState = createRasterLayerState(pmtilesRasterDefinitions, {
+      order: pmtilesArchives.map((archive) => archive.id),
+      preferences: Object.fromEntries(pmtilesArchives.map((archive) => [archive.id, {
+        visible: pmtilesVisibility[archive.id] !== false,
+        opacity: pmtilesOpacity[archive.id] ?? 85,
+      }])),
+    });
+    const orderedPmtilesArchives = getOrderedRasterLayers(pmtilesRasterDefinitions, pmtilesRasterState);
+    const desiredIds = new Set(orderedPmtilesArchives.map((archive) => archive.id));
+
+    for (const [id, layer] of pmtilesLayersRef.current.entries()) {
+      if (!desiredIds.has(id)) {
+        if (map.hasLayer(layer)) map.removeLayer(layer);
+        pmtilesLayersRef.current.delete(id);
+      }
+    }
+
+    const syncLayers = async () => {
+      for (const [archiveIndex, archiveInfo] of orderedPmtilesArchives.entries()) {
+        const presentation = pmtilesRasterState.preferences[archiveInfo.id];
+        const paneName = `pmtilesRasterPane-${archiveInfo.id}`;
+        const pane = map.getPane(paneName) ?? map.createPane(paneName);
+        pane.style.zIndex = String(269 - Math.min(archiveIndex, 18));
+        let layer = pmtilesLayersRef.current.get(archiveInfo.id);
+        if (!layer) {
+          const archive = await openStoredPmtilesRasterArchive(archiveInfo.id);
+          if (!active || !archive) continue;
+          const raster = leafletRasterLayer(archive, {
+            pane: paneName,
+            minZoom: archiveInfo.minZoom,
+            maxNativeZoom: archiveInfo.maxZoom,
+            maxZoom: 22,
+            bounds: L.latLngBounds(
+              [archiveInfo.bounds[1], archiveInfo.bounds[0]],
+              [archiveInfo.bounds[3], archiveInfo.bounds[2]],
+            ),
+            attribution: archiveInfo.attribution,
+          }) as L.Layer;
+          layer = raster;
+          pmtilesLayersRef.current.set(archiveInfo.id, layer);
+        }
+        if (!active) return;
+        const gridLayer = layer as L.GridLayer;
+        gridLayer.setOpacity(presentation.opacity / 100);
+        if (presentation.visible) {
+          if (!map.hasLayer(layer)) map.addLayer(layer);
+        } else if (map.hasLayer(layer)) {
+          map.removeLayer(layer);
+        }
+      }
+    };
+
+    void syncLayers().catch((error) => {
+      if (active) setPmtilesImportStatus(error instanceof Error ? error.message : 'PMTiles raster layer lama soo bandhigi karin.');
+    });
+    return () => { active = false; };
+  }, [pmtilesArchives, pmtilesVisibility, pmtilesOpacity, activeCaseId]);
+
+  // Display completed imagery packages as native Leaflet GridLayers.
+  // DEM packages are consumed by terrainTileStorage instead of being drawn as raw RGB.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const wantedLayerKeys = new Set<string>();
+
+    const packageRasterDefinitions = offlineRegionPackages.map((item) => ({
+      ...item,
+      kind: 'offline-region' as const,
+    }));
+    const packageRasterState = createRasterLayerState(packageRasterDefinitions, {
+      order: offlineRegionOrder,
+      preferences: Object.fromEntries(offlineRegionPackages.map((item) => [
+        item.id,
+        {
+          visible: offlineRegionVisibility[item.id] !== false,
+          opacity: offlineRegionOpacity[item.id] ?? 100,
+        },
+      ])),
+    });
+    const orderedPackages = getOrderedRasterLayers(packageRasterDefinitions, packageRasterState);
+    orderedPackages.forEach((packageInfo, packageOrder) => {
+      const presentation = packageRasterState.preferences[packageInfo.id];
+      packageInfo.sources.forEach((source, sourceIndex) => {
+        if (source.id === 'dem-terrarium') return;
+        const layerKey = `${packageInfo.id}/${source.id}`;
+        wantedLayerKeys.add(layerKey);
+        const paneName = `offline-region-${packageInfo.id}-${source.id}`;
+        const pane = map.getPane(paneName) ?? map.createPane(paneName);
+        pane.style.zIndex = String(280 + (orderedPackages.length - packageOrder) * 12 + Math.min(sourceIndex, 10));
+
+        let layer = offlineRegionLayersRef.current.get(layerKey);
+        if (!layer) {
+          const gridLayer = L.gridLayer({
+            pane: paneName,
+            tileSize: 256,
+            minZoom: packageInfo.minZoom,
+            maxZoom: 22,
+            bounds: L.latLngBounds(
+              [packageInfo.bounds.south, packageInfo.bounds.west],
+              [packageInfo.bounds.north, packageInfo.bounds.east],
+            ),
+            attribution: source.attribution,
+          });
+          const customLayer = gridLayer as L.GridLayer & {
+            createTile: (
+              coords: L.Coords,
+              done: (error?: Error | null, tile?: HTMLElement) => void,
+            ) => HTMLElement;
+          };
+          customLayer.createTile = (coords, done) => {
+            const image = document.createElement('img');
+            image.alt = '';
+            image.setAttribute('role', 'presentation');
+            image.decoding = 'async';
+            const sourceZoom = Math.min(coords.z, packageInfo.maxZoom);
+            const scale = 2 ** (coords.z - sourceZoom);
+            const sourceTile = {
+              z: sourceZoom,
+              x: Math.floor(coords.x / scale),
+              y: Math.floor(coords.y / scale),
+            };
+            void getOfflineRegionTile(packageInfo.id, source.id, sourceTile)
+              .then((blob) => {
+                if (!blob) {
+                  done(null, image);
+                  return;
+                }
+                const objectUrl = URL.createObjectURL(blob);
+                image.onload = () => {
+                  URL.revokeObjectURL(objectUrl);
+                  if (coords.z <= packageInfo.maxZoom) {
+                    done(null, image);
+                    return;
+                  }
+                  const scale = 2 ** (coords.z - packageInfo.maxZoom);
+                  const localX = coords.x - sourceTile.x * scale;
+                  const localY = coords.y - sourceTile.y * scale;
+                  const sourceWidth = image.naturalWidth / scale;
+                  const sourceHeight = image.naturalHeight / scale;
+                  const canvas = document.createElement('canvas');
+                  canvas.width = 256;
+                  canvas.height = 256;
+                  const context = canvas.getContext('2d');
+                  if (!context || sourceWidth <= 0 || sourceHeight <= 0) {
+                    done(new Error('Offline tile-ka zoom sare looma goyn karin.'), image);
+                    return;
+                  }
+                  context.drawImage(
+                    image,
+                    localX * sourceWidth,
+                    localY * sourceHeight,
+                    sourceWidth,
+                    sourceHeight,
+                    0,
+                    0,
+                    256,
+                    256,
+                  );
+                  done(null, canvas);
+                };
+                image.onerror = () => {
+                  URL.revokeObjectURL(objectUrl);
+                  done(new Error('Offline tile sawir ahaan looma akhrin karin.'), image);
+                };
+                image.src = objectUrl;
+              })
+              .catch((error) => done(error instanceof Error ? error : new Error('Offline tile lama akhrin karin.'), image));
+            return image;
+          };
+          layer = customLayer;
+          offlineRegionLayersRef.current.set(layerKey, layer);
+        }
+
+        (layer as L.GridLayer).setOpacity(presentation.opacity / 100);
+
+        if (presentation.visible) {
+          if (!map.hasLayer(layer)) map.addLayer(layer);
+        } else if (map.hasLayer(layer)) {
+          map.removeLayer(layer);
+        }
+      });
+    });
+
+    for (const [layerKey, layer] of offlineRegionLayersRef.current.entries()) {
+      if (!wantedLayerKeys.has(layerKey)) {
+        if (map.hasLayer(layer)) map.removeLayer(layer);
+        offlineRegionLayersRef.current.delete(layerKey);
+      }
+    }
+  }, [offlineRegionPackages, offlineRegionVisibility, offlineRegionOpacity, offlineRegionOrder, activeCaseId]);
+
+  // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map) return;
+    const overlays = L.layerGroup().addTo(map);
+    let active = true;
+    let scheduled: ReturnType<typeof setTimeout> | null = null;
+
+    const loadGrid = (z: number, x: number, y: number): Promise<TerrainGrid> =>
+      loadTerrariumGrid(z, x, y, demTileCacheRef.current);
+
+    const render = async () => {
+      const requestId = ++demRenderRequestRef.current;
+      overlays.clearLayers();
+      if (!demHillshadeVisible && !demContoursVisible && !demSlopeVisible && !demAspectVisible) return;
+
+      const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
+      const worldTileCount = 2 ** zoom;
+      const viewBounds = map.getBounds();
+      const northWest = map.project(viewBounds.getNorthWest(), zoom);
+      const southEast = map.project(viewBounds.getSouthEast(), zoom);
+      const minTileX = Math.max(0, Math.floor(Math.min(northWest.x, southEast.x) / 256));
+      const maxTileX = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.x, southEast.x) / 256));
+      const minTileY = Math.max(0, Math.floor(Math.min(northWest.y, southEast.y) / 256));
+      const maxTileY = Math.min(worldTileCount - 1, Math.floor(Math.max(northWest.y, southEast.y) / 256));
+      const centrePoint = map.project(map.getCenter(), zoom);
+      const centreTileX = Math.floor(centrePoint.x / 256);
+      const centreTileY = Math.floor(centrePoint.y / 256);
+      const visibleTiles: Array<{ x: number; y: number }> = [];
+
+      for (let y = minTileY; y <= maxTileY; y += 1) {
+        for (let x = minTileX; x <= maxTileX; x += 1) visibleTiles.push({ x, y });
+      }
+      // Bound work on small phones; prioritize tiles nearest the viewport centre.
+      visibleTiles.sort((a, b) =>
+        Math.hypot(a.x - centreTileX, a.y - centreTileY) - Math.hypot(b.x - centreTileX, b.y - centreTileY)
+      );
+      const tilesToRender = visibleTiles.slice(0, 12);
+
+      await Promise.all(tilesToRender.map(async ({ x, y }) => {
+        try {
+          const centreGrid = await loadGrid(zoom, x, y);
+          if (!active || requestId !== demRenderRequestRef.current) return;
+
+          // Load the 8 adjacent tiles as a one-pixel halo. Shared requests are
+          // deduplicated by the DEM loader, so adjacent visible tiles reuse them.
+          const neighbourOffsets: Array<[number, number]> = [];
+          for (let dy = -1; dy <= 1; dy += 1) {
+            for (let dx = -1; dx <= 1; dx += 1) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = x + dx;
+              const ny = y + dy;
+              if (nx >= 0 && ny >= 0 && nx < worldTileCount && ny < worldTileCount) {
+                neighbourOffsets.push([dx, dy]);
+              }
+            }
+          }
+          const neighbourResults = await Promise.all(neighbourOffsets.map(async ([dx, dy]) => {
+            try {
+              const grid = await loadGrid(zoom, x + dx, y + dy);
+              return [`${dx},${dy}`, grid] as const;
+            } catch {
+              return null;
+            }
+          }));
+          if (!active || requestId !== demRenderRequestRef.current) return;
+          const neighbourGrids = new Map<string, TerrainGrid>(
+            neighbourResults.filter((entry): entry is readonly [string, TerrainGrid] => entry !== null)
+          );
+          const grid = addTerrainGridNeighbourHalo(centreGrid, neighbourGrids);
+          const nw = map.unproject(L.point(x * 256, y * 256), zoom);
+          const se = map.unproject(L.point((x + 1) * 256, (y + 1) * 256), zoom);
+          const bounds = L.latLngBounds(nw, se);
+          const tileCentre = map.unproject(L.point((x + 0.5) * 256, (y + 0.5) * 256), zoom);
+          const metresPerPixel = 40075016.686 * Math.cos(tileCentre.lat * Math.PI / 180) / (256 * worldTileCount);
+          const metrics = computeHornTerrainMetrics(grid, metresPerPixel, metresPerPixel);
+          const outputSize = centreGrid.width;
+          const sourceWidth = grid.width;
+
+          if (demHillshadeVisible) {
+            const shade = computeHillshadeGrid(metrics, 315, 45);
+            const canvas = document.createElement('canvas');
+            canvas.width = outputSize;
+            canvas.height = outputSize;
+            const context = canvas.getContext('2d');
+            if (context) {
+              const imageData = context.createImageData(outputSize, outputSize);
+              for (let row = 0; row < outputSize; row += 1) {
+                for (let column = 0; column < outputSize; column += 1) {
+                  const sourceIndex = (row + 1) * sourceWidth + column + 1;
+                  const targetIndex = row * outputSize + column;
+                  const value = shade[sourceIndex];
+                  imageData.data[targetIndex * 4] = value;
+                  imageData.data[targetIndex * 4 + 1] = value;
+                  imageData.data[targetIndex * 4 + 2] = value;
+                  imageData.data[targetIndex * 4 + 3] = Number.isFinite(metrics.slopeDegrees[sourceIndex]) ? 150 : 0;
+                }
+              }
+              context.putImageData(imageData, 0, 0);
+              overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false, pane: 'demTerrainPane' }));
+            }
+          }
+
+          if (demSlopeVisible || demAspectVisible) {
+            const canvas = document.createElement('canvas');
+            canvas.width = outputSize;
+            canvas.height = outputSize;
+            const context = canvas.getContext('2d');
+            if (context) {
+              const imageData = context.createImageData(outputSize, outputSize);
+              const hslToRgb = (h: number, saturation: number, lightness: number): [number, number, number] => {
+                const c = (1 - Math.abs(2 * lightness - 1)) * saturation;
+                const hp = h / 60;
+                const x = c * (1 - Math.abs((hp % 2) - 1));
+                const m = lightness - c / 2;
+                const rgb = hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x] : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
+                return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
+              };
+              for (let row = 0; row < outputSize; row += 1) {
+                for (let column = 0; column < outputSize; column += 1) {
+                  const sourceIndex = (row + 1) * sourceWidth + column + 1;
+                  const targetOffset = (row * outputSize + column) * 4;
+                  const slope = metrics.slopeDegrees[sourceIndex];
+                  const aspect = metrics.aspectDegrees[sourceIndex];
+                  if (demSlopeVisible && Number.isFinite(slope)) {
+                    const t = Math.max(0, Math.min(1, slope / 60));
+                    imageData.data[targetOffset] = Math.round(255 * Math.max(0, Math.min(1, (t - 0.45) * 2)));
+                    imageData.data[targetOffset + 1] = Math.round(255 * Math.max(0, Math.min(1, 1 - Math.abs(t - 0.35) * 2)));
+                    imageData.data[targetOffset + 2] = Math.round(255 * Math.max(0, 1 - t * 2.5));
+                    imageData.data[targetOffset + 3] = 190;
+                  } else if (demAspectVisible && Number.isFinite(aspect)) {
+                    const [red, green, blue] = hslToRgb(aspect, 0.78, 0.52);
+                    imageData.data[targetOffset] = red;
+                    imageData.data[targetOffset + 1] = green;
+                    imageData.data[targetOffset + 2] = blue;
+                    imageData.data[targetOffset + 3] = 190;
+                  } else {
+                    imageData.data[targetOffset + 3] = 0;
+                  }
+                }
+              }
+              context.putImageData(imageData, 0, 0);
+              overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, {
+                opacity: 0.72,
+                interactive: false,
+                pane: 'demTerrainPane',
+              }));
+            }
+          }
+
+          if (demContoursVisible) {
+            const segments = generateTerrainContourSegments(grid, demContourInterval, 0, 250, 2500);
+            const paths = segments
+              .filter((segment) => {
+                const midpointX = (segment.start.x + segment.end.x) / 2;
+                const midpointY = (segment.start.y + segment.end.y) / 2;
+                return midpointX >= 1 && midpointX <= outputSize + 1
+                  && midpointY >= 1 && midpointY <= outputSize + 1;
+              })
+              .map((segment) => [
+                map.unproject(L.point(x * 256 + segment.start.x - 1, y * 256 + segment.start.y - 1), zoom),
+                map.unproject(L.point(x * 256 + segment.end.x - 1, y * 256 + segment.end.y - 1), zoom),
+              ] as L.LatLng[]);
+            if (paths.length) {
+              overlays.addLayer(L.polyline(paths, {
+                color: '#f4d35e',
+                weight: 1,
+                opacity: 0.85,
+                interactive: false,
+                pane: 'demTerrainPane',
+              }));
+            }
+          }
+        } catch (error) {
+          if (active && requestId === demRenderRequestRef.current) {
+            console.warn(`DEM terrain tile ${zoom}/${x}/${y} unavailable:`, error);
+          }
+        }
+      }));
+    };
+
+    const scheduleRender = () => {
+      if (scheduled) clearTimeout(scheduled);
+      scheduled = setTimeout(() => { void render(); }, 180);
+    };
+    if (demHillshadeVisible || demContoursVisible || demSlopeVisible || demAspectVisible) void render();
+    map.on('moveend zoomend', scheduleRender);
+    return () => {
+      active = false;
+      demRenderRequestRef.current += 1;
+      if (scheduled) clearTimeout(scheduled);
+      map.off('moveend zoomend', scheduleRender);
+      map.removeLayer(overlays);
+    };
+  }, [demHillshadeVisible, demContoursVisible, demSlopeVisible, demAspectVisible, demContourInterval]);
+
   // Synchronize Basemap Tile Layers (Google Satellite | Esri Satellite | OpenStreetMap | Paper PDF | Offline Vector)
+  // Optional DEM identify tool: fetch one Terrarium tile on demand and keep a small RAM cache.
+  useEffect(() => {
+    const map = leafletMapRef.current;
+    if (!map || !demIdentifyEnabled) return;
+    let active = true;
+
+    const loadTerrainGrid = (z: number, x: number, y: number): Promise<TerrainGrid> =>
+      loadTerrariumGrid(z, x, y, demTileCacheRef.current);
+
+    const handleIdentify = async (event: L.LeafletMouseEvent) => {
+      const requestId = ++demIdentifyRequestRef.current;
+      const lat = event.latlng.lat;
+      const lng = event.latlng.lng;
+      setDemIdentifyResult({ status: 'loading', lat, lng });
+      try {
+        // AWS Terrarium tiles are currently used up to z15; higher map zooms reuse z15.
+        const zoom = Math.min(15, Math.max(0, Math.floor(map.getZoom())));
+        const tile = lonLatToTerrainTilePixel(lng, lat, zoom);
+        const grid = await loadTerrainGrid(tile.z, tile.x, tile.y);
+        if (!active || requestId !== demIdentifyRequestRef.current) return;
+        const elevation = grid.elevations[tile.pixelY * grid.width + tile.pixelX];
+        if (!Number.isFinite(elevation)) {
+          setDemIdentifyResult({ status: 'nodata', lat, lng, message: 'Goobtan DEM-keedu waa NoData.' });
+        } else {
+          setDemIdentifyResult({ status: 'ready', lat, lng, elevation, zoom });
+        }
+      } catch (error) {
+        if (!active || requestId !== demIdentifyRequestRef.current) return;
+        setDemIdentifyResult({
+          status: 'error',
+          lat,
+          lng,
+          message: error instanceof Error ? error.message : 'DEM lama akhrin karin.',
+        });
+      }
+    };
+
+    map.on('click', handleIdentify);
+    return () => {
+      active = false;
+      map.off('click', handleIdentify);
+    };
+  }, [demIdentifyEnabled]);
+
   useEffect(() => {
     const map = leafletMapRef.current;
     const tileGroup = tileLayerGroupRef.current;
@@ -1745,6 +2742,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
     if (basemapMode === 'osm') {
       const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        pane: 'basemapPane',
         maxNativeZoom: 19,
         maxZoom: 22,
         crossOrigin: true,
@@ -1754,11 +2752,25 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       osmLayer.on('load', () => setIsLoadingTiles(false));
       osmLayer.on('tileerror', handleTileError);
       tileGroup.addLayer(osmLayer);
+    } else if (basemapMode === 'topographic') {
+      const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        pane: 'basemapPane',
+        subdomains: ['a', 'b', 'c'],
+        maxNativeZoom: 17,
+        maxZoom: 20,
+        crossOrigin: true,
+        attribution: '&copy; <a href="https://opentopomap.org">OpenTopoMap</a> &mdash; map data &copy; OpenStreetMap contributors',
+      });
+      topoLayer.on('loading', () => setIsLoadingTiles(true));
+      topoLayer.on('load', () => setIsLoadingTiles(false));
+      topoLayer.on('tileerror', handleTileError);
+      tileGroup.addLayer(topoLayer);
     } else if (basemapMode === 'google_satellite') {
       const googleSatUrl = showHybridLabels
         ? 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
         : 'https://mt{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}';
       const googleSatLayer = L.tileLayer(googleSatUrl, {
+        pane: 'basemapPane',
         subdomains: ['0', '1', '2', '3'],
         maxNativeZoom: 20,
         maxZoom: 22,
@@ -1773,6 +2785,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       const satLayer = L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
         {
+          pane: 'basemapPane',
           maxNativeZoom: 19,
           maxZoom: 22,
           crossOrigin: true,
@@ -1788,6 +2801,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         const labelsLayer = L.tileLayer(
           'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
           {
+            pane: 'labelPane',
             maxNativeZoom: 19,
             maxZoom: 22,
             opacity: 0.9,
@@ -1798,7 +2812,40 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         tileGroup.addLayer(labelsLayer);
       }
     }
-  }, [basemapMode, showHybridLabels]);
+
+    // Optional topographic raster overlay can be combined with satellite or any other basemap.
+    if (topographicOverlayEnabled && basemapMode !== 'topographic') {
+      const topographicOverlay = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        pane: 'topographicPane',
+        subdomains: ['a', 'b', 'c'],
+        maxNativeZoom: 17,
+        maxZoom: 20,
+        opacity: topographicOverlayOpacity / 100,
+        crossOrigin: true,
+        attribution: '&copy; <a href="https://opentopomap.org">OpenTopoMap</a> &mdash; map data &copy; OpenStreetMap contributors',
+      });
+      topographicOverlay.on('tileerror', handleTileError);
+      tileGroup.addLayer(topographicOverlay);
+    }
+
+    // Optional global hillshade overlay. It is kept in a dedicated pane so it
+    // composites above the selected basemap and below editable GIS features.
+    if (hillshadeEnabled) {
+      const hillshadeLayer = L.tileLayer(
+        'https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
+        {
+          pane: 'terrainPane',
+          maxNativeZoom: 13,
+          maxZoom: 18,
+          opacity: hillshadeOpacity / 100,
+          crossOrigin: true,
+          attribution: 'Hillshade &copy; Esri',
+        }
+      );
+      hillshadeLayer.on('tileerror', handleTileError);
+      tileGroup.addLayer(hillshadeLayer);
+    }
+  }, [basemapMode, showHybridLabels, topographicOverlayEnabled, topographicOverlayOpacity, hillshadeEnabled, hillshadeOpacity]);
 
   // Render GIS Vector Layers (Plots, Blocks, Wadis/Dooxyada, City Road Connection, Special Areas, Boundary)
   // Clipped cleanly to the official Farm Boundary display extent without mutating original GIS geometries.
@@ -5574,6 +6621,21 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
                       <button
                         type="button"
+                        onClick={() => setBasemapMode('topographic')}
+                        className={`min-h-[32px] px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          basemapMode === 'topographic'
+                            ? 'bg-[#22C55E] text-[#05130B]'
+                            : isPaperMode
+                            ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            : 'bg-[#0F1B2D] border border-[#243449] text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        <Mountain className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Topographic</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => setBasemapMode('paper_pdf')}
                         className={`min-h-[32px] px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                           basemapMode === 'paper_pdf'
@@ -5614,6 +6676,290 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         />
                       </label>
                     )}
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <div className="font-semibold text-[10px]">Qaababka Muuqaalka (Presets)</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button type="button" onClick={() => applyMapAppearancePreset('natural')} className="rounded-md border border-current/15 px-1.5 py-1.5 text-[9px] font-semibold">Natural</button>
+                        <button type="button" onClick={() => applyMapAppearancePreset('satellite_terrain')} className="rounded-md border border-current/15 px-1.5 py-1.5 text-[9px] font-semibold">Satellite + Terrain</button>
+                        <button type="button" onClick={() => applyMapAppearancePreset('relief')} className="rounded-md border border-current/15 px-1.5 py-1.5 text-[9px] font-semibold">Relief</button>
+                      </div>
+                      <div className="font-semibold text-[10px]">Muuqaalka Basemap-ka</div>
+                      {([['brightness', 'Iftiinka', basemapBrightness], ['contrast', 'Kala-duwanaanshaha', basemapContrast], ['saturation', 'Dheregsanaanta midabka', basemapSaturation]] as const).map(([kind, label, value]) => (
+                        <label key={kind} className="block space-y-0.5">
+                          <span className="flex justify-between text-[10px]"><span>{label}</span><span className="tabular-nums">{value}%</span></span>
+                          <input type="range" min="0" max="200" step="5" value={value} onChange={(e) => updateBasemapFilter(kind, Number(e.target.value))} className="w-full accent-[#22C55E]" />
+                        </label>
+                      ))}
+                      <button type="button" onClick={() => { updateBasemapFilter('brightness', 100); updateBasemapFilter('contrast', 100); updateBasemapFilter('saturation', 100); }} className="text-[10px] underline opacity-75">Dib ugu celi 100%</button>
+                    </div>
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+                        <span className="inline-flex items-center gap-1.5"><Mountain className="w-3.5 h-3.5" /> Topographic overlay</span>
+                        <input type="checkbox" checked={topographicOverlayEnabled} onChange={(e) => updateTopographicOverlay(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                      </label>
+                      <div className={`space-y-1 ${topographicOverlayEnabled ? '' : 'opacity-40'}`}>
+                        <div className="flex items-center justify-between text-[10px]"><span>Hufnaanta Topographic</span><span className="tabular-nums">{topographicOverlayOpacity}%</span></div>
+                        <input type="range" min="0" max="100" step="5" value={topographicOverlayOpacity} disabled={!topographicOverlayEnabled} onChange={(e) => updateTopographicOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
+                      </div>
+                    </div>
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-2">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+                        <span className="inline-flex items-center gap-1.5"><Mountain className="w-3.5 h-3.5" /> Hillshade (Esri)</span>
+                        <input type="checkbox" checked={hillshadeEnabled} onChange={(e) => updateHillshadeEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                      </label>
+                      <div className={`space-y-1 ${hillshadeEnabled ? '' : 'opacity-40'}`}>
+                        <label className="block text-[10px]">Habka Isku-darka (Blend)</label>
+                        <select value={hillshadeBlendMode} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeBlendMode(e.target.value as HillshadeBlendMode)} className={`w-full rounded-md border px-2 py-1 text-[10px] ${isPaperMode ? 'bg-white border-slate-300 text-slate-900' : 'bg-[#0F1B2D] border-[#243449] text-[#F8FAFC]'}`}>
+                          <option value="multiply">Multiply — muuqaalka terrain</option>
+                          <option value="normal">Normal</option>
+                          <option value="overlay">Overlay</option>
+                          <option value="soft-light">Soft Light</option>
+                          <option value="screen">Screen</option>
+                          <option value="darken">Darken</option>
+                          <option value="lighten">Lighten</option>
+                        </select>
+                        <div className="flex items-center justify-between text-[10px]"><span>Hufnaanta Hillshade</span><span className="tabular-nums">{hillshadeOpacity}%</span></div>
+                        <input type="range" min="0" max="100" step="5" value={hillshadeOpacity} disabled={!hillshadeEnabled} onChange={(e) => updateHillshadeOpacity(Number(e.target.value))} className="w-full accent-[#22C55E]" />
+                      </div>
+                      <p className="text-[9px] opacity-65 leading-snug">Hillshade waa muuqaalka hadhka buuraha; ma aha DEM elevation raw. Xogta waxaa bixiya Esri.</p>
+
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <div className="text-[10px] font-bold opacity-75">Offline raster archives (PMTiles)</div>
+                        <input
+                          ref={pmtilesFileInputRef}
+                          type="file"
+                          accept=".pmtiles,application/vnd.pmtiles"
+                          className="hidden"
+                          onChange={handlePmtilesImport}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => pmtilesFileInputRef.current?.click()}
+                          disabled={pmtilesImporting || !pmtilesArchivesLoaded}
+                          className="w-full rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50"
+                        >
+                          {!pmtilesArchivesLoaded ? 'Kaydka PMTiles waa la akhrinayaa…' : pmtilesImporting ? 'PMTiles waa la import-gareynayaa…' : 'Import garee PMTiles raster file'}
+                        </button>
+                        {pmtilesImportStatus && <p className="text-[9px] opacity-75">{pmtilesImportStatus}</p>}
+                        <p className="text-[9px] opacity-60">Waxay taageertaa raster PNG/JPEG/WebP/AVIF oo keliya. Vector MVT looma furayo si aan MapLibre labaad loogu darin.</p>
+                        <p className="text-[9px] opacity-60">Kaydka PMTiles: {pmtilesStorageStats.count} archive · {(pmtilesStorageStats.bytes / (1024 * 1024)).toFixed(1)} MB / 1 GB.</p>
+                        {pmtilesArchives.map((archive, archiveIndex) => (
+                          <div key={archive.id} className="rounded-lg border border-current/10 p-2 space-y-1.5">
+                            <div className="flex items-start gap-2">
+                              <input
+                                type="checkbox"
+                                checked={pmtilesVisibility[archive.id] !== false}
+                                onChange={(e) => setPmtilesVisibility((previous) => ({ ...previous, [archive.id]: e.target.checked }))}
+                                className="mt-0.5 h-3.5 w-3.5 accent-[#22C55E]"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[10px] font-semibold">{archive.name}</div>
+                                <div className="text-[9px] opacity-60">{(archive.size / (1024 * 1024)).toFixed(1)} MB · z{archive.minZoom}–{archive.maxZoom} · {archive.tileFormat.toUpperCase()}</div>
+                              </div>
+                              <span className="inline-flex items-center gap-0.5">
+                                <button type="button" aria-label="Kor u qaad raster archive" disabled={archiveIndex === 0} onClick={() => movePmtilesArchive(archive.id, -1)} className="rounded p-1 disabled:opacity-25"><ArrowUp className="h-3 w-3" /></button>
+                                <button type="button" aria-label="Hoos u dhig raster archive" disabled={archiveIndex === pmtilesArchives.length - 1} onClick={() => movePmtilesArchive(archive.id, 1)} className="rounded p-1 disabled:opacity-25"><ArrowDown className="h-3 w-3" /></button>
+                                <button type="button" onClick={() => void removePmtilesArchive(archive)} className="rounded px-1.5 py-1 text-[9px] text-rose-500">Ka saar</button>
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[9px]">
+                              <span>Opacity</span><span className="tabular-nums">{pmtilesOpacity[archive.id] ?? 85}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={pmtilesOpacity[archive.id] ?? 85}
+                              onChange={(e) => setPmtilesOpacity((previous) => ({ ...previous, [archive.id]: Number(e.target.value) }))}
+                              className="w-full accent-[#22C55E]"
+                            />
+                            {!archive.attribution && <p className="text-[9px] text-amber-500">Archive-ku ma sido attribution; hubi shatiga iyo isha xogta ka hor isticmaalka.</p>}
+                          </div>
+                        ))}
+                        <div className="text-[9px] opacity-50">PMTiles: raster archives waxaa lagu kaydiyaa qalabka (IndexedDB); xadka hal archive waa 512 MB.</div>
+                      </div>
+
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <div className="text-[10px] font-bold opacity-75">Offline Region Packages</div>
+                        <p className="text-[9px] opacity-65">Kaydi aagga khariidadda hadda muuqda, zoom-yada iyo layers-ka aad doorato.</p>
+                        <label className="block space-y-1 text-[10px]"><span>Magaca package-ka</span>
+                          <input value={offlineRegionName} onChange={(e) => setOfflineRegionName(e.target.value)} disabled={offlineRegionBusy} className={`w-full rounded-md border px-2 py-1.5 ${isPaperMode ? 'bg-white border-slate-300 text-slate-900' : 'bg-[#0F1B2D] border-[#243449] text-white'}`} />
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-1 text-[10px]"><span>Zoom min</span>
+                            <select value={offlineRegionMinZoom} disabled={offlineRegionBusy} onChange={(e) => { setOfflineRegionMinZoom(Number(e.target.value)); setOfflineRegionPlan(null); }} className="w-full rounded-md border border-current/20 bg-transparent px-2 py-1.5">
+                              {Array.from({ length: 19 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+                            </select>
+                          </label>
+                          <label className="space-y-1 text-[10px]"><span>Zoom max</span>
+                            <select value={offlineRegionMaxZoom} disabled={offlineRegionBusy} onChange={(e) => { setOfflineRegionMaxZoom(Number(e.target.value)); setOfflineRegionPlan(null); }} className="w-full rounded-md border border-current/20 bg-transparent px-2 py-1.5">
+                              {Array.from({ length: 19 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="space-y-1.5">
+                          {OFFLINE_REGION_TILE_SOURCES.map((source) => (
+                            <label key={source.id} className="flex items-center gap-2 text-[10px] cursor-pointer">
+                              <input type="checkbox" checked={offlineRegionSourceIds.includes(source.id)} disabled={offlineRegionBusy} onChange={(e) => {
+                                setOfflineRegionSourceIds((previous) => e.target.checked ? [...previous, source.id] : previous.filter((id) => id !== source.id));
+                                setOfflineRegionPlan(null);
+                              }} className="h-3.5 w-3.5 accent-[#22C55E]" />
+                              <span>{source.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                        <button type="button" onClick={prepareOfflineRegionPlan} disabled={offlineRegionBusy} className="w-full rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50">Qiyaas tiles-ka iyo booska kaydka</button>
+                        {offlineRegionPlan && (
+                          <div className="rounded-lg border border-current/15 p-2 text-[9px] space-y-1">
+                            <div className="flex justify-between"><span>Tirada tiles-ka</span><strong className="tabular-nums">{offlineRegionPlan.totalTiles.toLocaleString()}</strong></div>
+                            <div className="flex justify-between"><span>Qiyaasta kaydka</span><strong>{formatOfflineBytes(offlineRegionPlan.estimatedBytes)}</strong></div>
+                            <div className="flex justify-between"><span>Zoom</span><strong>{offlineRegionPlan.minZoom}–{offlineRegionPlan.maxZoom}</strong></div>
+                            <p className="opacity-65">Qiyaastu waa ku dhowaad; cabbirka dhabta ahi wuu kala duwanaan karaa.</p>
+                            <button type="button" onClick={() => void startOfflineRegionDownload()} disabled={offlineRegionBusy || !offlineRegionName.trim()} className="w-full rounded-md bg-emerald-500 px-2 py-2 font-bold text-[#052e16] disabled:opacity-50">Bilow soo dejinta offline</button>
+                          </div>
+                        )}
+                        {offlineRegionBusy && (
+                          <div className="rounded-lg border border-emerald-500/30 p-2 space-y-2 text-[9px]">
+                            <div className="flex justify-between"><span>{offlineRegionProgress?.currentSource || 'Soo dejin…'}</span><strong>{offlineRegionProgress?.completedTiles ?? 0}/{offlineRegionProgress?.totalTiles ?? 0}</strong></div>
+                            <div className="h-1.5 overflow-hidden rounded-full bg-current/10"><div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, ((offlineRegionProgress?.completedTiles ?? 0) / Math.max(1, offlineRegionProgress?.totalTiles ?? 1)) * 100)}%` }} /></div>
+                            <button type="button" onClick={cancelOfflineRegionDownload} className="w-full rounded-md border border-rose-500/40 px-2 py-1.5 text-rose-500">Jooji soo dejinta</button>
+                          </div>
+                        )}
+                        {offlineRegionStatus && <p className="text-[9px] opacity-75">{offlineRegionStatus}</p>}
+                        <p className="text-[9px] opacity-60">Kaydka: {offlineRegionStorage.count} package · {formatOfflineBytes(offlineRegionStorage.bytes)} / {formatOfflineBytes(OFFLINE_REGION_MAX_TOTAL_BYTES)} guud · {offlineRegionStorage.tileCount.toLocaleString()} tiles. Xadka package kasta: 300 MB / 10,000 tiles.</p>
+                        {offlineRegionPendingPackages.map((item) => (
+                          <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 p-2 text-[9px]">
+                            <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{item.downloadedTiles.toLocaleString()}/{item.totalTiles.toLocaleString()} tiles · {formatOfflineBytes(item.storedBytes)} · {item.status === 'downloading' ? 'Soo dejin hakad gashay' : 'La hakiyey'}</span></span>
+                            <button type="button" disabled={offlineRegionBusy} onClick={() => void resumeOfflineRegionDownload(item)} className="shrink-0 rounded bg-emerald-600/15 px-2 py-1 text-emerald-600 disabled:opacity-40">Sii wad</button>
+                            <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                          </div>
+                        ))}
+                        {offlineRegionPackages.map((item) => (
+                          <div key={item.id} className="rounded-lg border border-current/10 p-2 text-[9px] space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex min-w-0 items-center gap-2">
+                                <input type="checkbox" checked={offlineRegionVisibility[item.id] !== false} onChange={(e) => setOfflineRegionVisibility((previous) => ({ ...previous, [item.id]: e.target.checked }))} className="h-3.5 w-3.5 accent-[#22C55E]" />
+                                <span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</span></span>
+                              </label>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button type="button" onClick={() => moveOfflineRegionPackage(item.id, -1)} disabled={offlineRegionOrder.indexOf(item.id) <= 0} className="rounded p-1 disabled:opacity-25" aria-label={`Kor u qaad ${item.name}`}><ArrowUp size={12} /></button>
+                                <button type="button" onClick={() => moveOfflineRegionPackage(item.id, 1)} disabled={offlineRegionOrder.indexOf(item.id) === offlineRegionPackages.length - 1} className="rounded p-1 disabled:opacity-25" aria-label={`Hoos u dhig ${item.name}`}><ArrowDown size={12} /></button>
+                                <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                              </div>
+                            </div>
+                            <label className="flex items-center gap-2 text-[9px] opacity-80">
+                              <span className="w-16 shrink-0">Opacity</span>
+                              <input
+                                type="range"
+                                min="0"
+                                max="100"
+                                step="5"
+                                value={offlineRegionOpacity[item.id] ?? 100}
+                                onChange={(e) => setOfflineRegionOpacity((previous) => ({ ...previous, [item.id]: Number(e.target.value) }))}
+                                disabled={offlineRegionVisibility[item.id] === false}
+                                className="min-w-0 flex-1 accent-[#22C55E] disabled:opacity-40"
+                                aria-label={`Opacity ${item.name}`}
+                              />
+                              <span className="w-8 text-right tabular-nums">{offlineRegionOpacity[item.id] ?? 100}%</span>
+                            </label>
+                          </div>
+                        ))}
+                        <p className="text-[9px] opacity-55">IndexedDB ayuu ku kaydsan yahay. Ka hor isticmaalka offline, hubi shuruudaha adeegga tile source kasta; qaar waxay xaddidaan bulk downloads.</p>
+                      </div>
+
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <div className="text-[10px] font-bold opacity-75">DEM terrain layers</div>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>DEM-derived Hillshade</span>
+                          <input type="checkbox" checked={demHillshadeVisible} onChange={(e) => setDemHillshadeVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>Slope (jiirada)</span>
+                          <input type="checkbox" checked={demSlopeVisible} onChange={(e) => { setDemSlopeVisible(e.target.checked); if (e.target.checked) setDemAspectVisible(false); }} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>Aspect (jihada jiirada)</span>
+                          <input type="checkbox" checked={demAspectVisible} onChange={(e) => { setDemAspectVisible(e.target.checked); if (e.target.checked) setDemSlopeVisible(false); }} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] cursor-pointer">
+                          <span>DEM Contours</span>
+                          <input type="checkbox" checked={demContoursVisible} onChange={(e) => setDemContoursVisible(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        {demContoursVisible && (
+                          <label className="flex items-center justify-between gap-2 text-[10px]">
+                            <span>Contour interval (m)</span>
+                            <select value={demContourInterval} onChange={(e) => setDemContourInterval(Number(e.target.value))} className="rounded bg-black/10 px-2 py-1">
+                              <option value={5}>5 m</option><option value={10}>10 m</option><option value={20}>20 m</option><option value={50}>50 m</option><option value={100}>100 m</option>
+                            </select>
+                          </label>
+                        )}
+                        <p className="text-[9px] opacity-65">Lakabyadani waxay daboolayaan DEM tiles-ka muuqda (ugu badnaan 12 tile mar kasta); dhaqaaji ama zoom garee map-ka si loo cusboonaysiiyo.</p>
+                      </div>
+                      <div className="mt-2 border-t border-current/10 pt-2 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => void cacheVisibleDemArea()}
+                          disabled={demCacheProgress?.status === 'running'}
+                          className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 text-[10px] font-semibold text-left disabled:opacity-50"
+                        >
+                          {demCacheProgress?.status === 'running'
+                            ? `DEM offline cache: ${demCacheProgress.completed}/${demCacheProgress.total}`
+                            : 'Kaydi DEM area-da muuqda (offline)'}
+                        </button>
+                        {demCacheProgress && (
+                          <p className={`text-[9px] ${demCacheProgress.status === 'error' ? 'text-amber-500' : 'opacity-70'}`}>
+                            {demCacheProgress.status === 'running'
+                              ? `Kaydin socota: ${demCacheProgress.completed}/${demCacheProgress.total} tiles`
+                              : demCacheProgress.message}
+                          </p>
+                        )}
+                        <p className="text-[9px] opacity-60">Waxay kaydisaa DEM tiles-ka aagga hadda muuqda oo keliya. Kaydka IndexedDB wuxuu leeyahay xad 96 MB / 400 tiles; browser-ku wuxuu xadidi karaa kaydinta.</p>
+                        <p className="text-[9px] opacity-55">DEM source: AWS Terrain Tiles (Terrarium); source-specific attribution/terms apply.</p>
+                        <div className="flex items-center justify-between gap-2 text-[9px] opacity-75">
+                          <span>DEM cache: {demCacheStats.tileCount} tiles · {(demCacheStats.bytes / (1024 * 1024)).toFixed(1)} MB / 96 MB</span>
+                          <button type="button" onClick={() => void clearDemCache()} disabled={demCacheClearing || demCacheStats.tileCount === 0} className="underline disabled:opacity-30">
+                            {demCacheClearing ? 'Nadiifin…' : 'Nadiifi'}
+                          </button>
+                        </div>
+                        <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+                          <span>DEM — Akhri joogga meesha la taabto</span>
+                          <input type="checkbox" checked={demIdentifyEnabled} onChange={(e) => updateDemIdentifyEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-[#22C55E]" />
+                        </label>
+                        <p className="text-[10px] opacity-70">Taabo khariidadda si aad u hesho qiyaasta joogga (mitir). Xogta Terrarium waxaa la soo dejinayaa marka loo baahdo.</p>
+                        {demIdentifyResult && (
+                          <div className="rounded-lg bg-black/10 p-2 text-[10px] space-y-1">
+                            {demIdentifyResult.status === 'loading' && <span>DEM waa la akhrinayaa…</span>}
+                            {demIdentifyResult.status === 'ready' && <>
+                              <div className="font-bold text-emerald-500">Joogga: {demIdentifyResult.elevation.toFixed(1)} m</div>
+                              <div className="tabular-nums opacity-75">{demIdentifyResult.lat.toFixed(6)}, {demIdentifyResult.lng.toFixed(6)} · DEM z{demIdentifyResult.zoom}</div>
+                            </>}
+                            {(demIdentifyResult.status === 'nodata' || demIdentifyResult.status === 'error') && <span className="text-amber-500">{demIdentifyResult.message}</span>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-2 rounded-xl border border-current/10 p-2 space-y-1.5">
+                      <div className="text-[10px] font-bold opacity-75">Kala hormarinta lakabyada raster-ka</div>
+                      {rasterOverlayOrder.map((key, index) => {
+                        const label = key === 'topographic' ? 'Topographic' : 'Hillshade';
+                        const enabled = key === 'topographic' ? topographicOverlayEnabled : hillshadeEnabled;
+                        return (
+                          <div key={key} className="flex items-center justify-between gap-2 text-[10px]">
+                            <span className={enabled ? 'font-semibold' : 'opacity-45'}>{index + 1}. {label}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <button type="button" aria-label={`Kor u qaad ${label}`} disabled={index === 0} onClick={() => moveRasterOverlay(key, -1)} className="rounded border border-current/15 p-1 disabled:opacity-25"><ArrowUp className="w-3 h-3" /></button>
+                              <button type="button" aria-label={`Hoos u dhig ${label}`} disabled={index === rasterOverlayOrder.length - 1} onClick={() => moveRasterOverlay(key, 1)} className="rounded border border-current/15 p-1 disabled:opacity-25"><ArrowDown className="w-3 h-3" /></button>
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <p className="text-[9px] opacity-60">Kala hormarintu waxay beddeshaa lakabka kore iyo kan hoose marka labaduba muuqdaan.</p>
+                    </div>
 
                     {basemapMode === 'google_satellite' && (
                       <p className="text-[10px] opacity-70 leading-snug">
