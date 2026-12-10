@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { FileSource, PMTiles, leafletRasterLayer } from 'pmtiles';
+import { deletePmtilesRasterArchive, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
 import { computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
 import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
 import {
@@ -620,6 +622,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [tileOfflineFallbackNotice, setTileOfflineFallbackNotice] = useState<boolean>(false);
   const [isLoadingTiles, setIsLoadingTiles] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(17);
+  const [pmtilesArchives, setPmtilesArchives] = useState<PmtilesRasterArchiveInfo[]>([]);
+  const [pmtilesVisibility, setPmtilesVisibility] = useState<Record<string, boolean>>({});
+  const [pmtilesOpacity, setPmtilesOpacity] = useState<Record<string, number>>({});
+  const [pmtilesImportStatus, setPmtilesImportStatus] = useState<string | null>(null);
+  const [pmtilesStorageStats, setPmtilesStorageStats] = useState<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
+  const [pmtilesImporting, setPmtilesImporting] = useState(false);
+  const pmtilesFileInputRef = useRef<HTMLInputElement>(null);
+  const pmtilesLayersRef = useRef<Map<string, L.Layer>>(new Map());
 
   const [demIdentifyEnabled, setDemIdentifyEnabled] = useState<boolean>(() => {
     try { return localStorage.getItem('gis_dem_identify_enabled') === 'true'; } catch { return false; }
@@ -1830,6 +1840,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       hasRestoredSavedCameraRef.current = true;
     }
 
+    // PMTiles' Leaflet adapter reads Leaflet from the browser global.
+    (window as unknown as { L?: typeof L }).L = L;
+
     const map = L.map(mapContainerRef.current, {
       center: initCam.center,
       zoom: initCam.zoom,
@@ -1852,6 +1865,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const terrainPane = map.createPane('terrainPane');
     terrainPane.style.zIndex = '250';
     terrainPane.style.mixBlendMode = 'multiply';
+    const pmtilesRasterPane = map.createPane('pmtilesRasterPane');
+    pmtilesRasterPane.style.zIndex = '255';
     const demTerrainPane = map.createPane('demTerrainPane');
     demTerrainPane.style.zIndex = '270';
     const tileGroup = L.layerGroup().addTo(map);
