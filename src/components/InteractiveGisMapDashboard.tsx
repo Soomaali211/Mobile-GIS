@@ -4,6 +4,7 @@ import { leafletRasterLayer } from 'pmtiles';
 import { deletePmtilesRasterArchive, getPmtilesRasterArchiveStorage, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
 import { addTerrainGridNeighbourHalo, computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
 import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
+import { getOrderedRasterLayers, moveRasterLayer } from '../utils/rasterLayerManager';
 import {
   createOfflineRegionPlan,
   formatOfflineBytes,
@@ -808,15 +809,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
   const moveOfflineRegionPackage = useCallback((packageId: string, direction: -1 | 1) => {
     setOfflineRegionOrder((previous) => {
-      const ids = [
-        ...previous.filter((id) => offlineRegionPackages.some((item) => item.id === id)),
-        ...offlineRegionPackages.map((item) => item.id).filter((id) => !previous.includes(id)),
-      ];
-      const index = ids.indexOf(packageId);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= ids.length) return ids;
-      [ids[index], ids[target]] = [ids[target], ids[index]];
-      return ids;
+      const definitions = offlineRegionPackages.map((item) => ({
+        id: item.id,
+        name: item.name,
+        kind: 'offline-region' as const,
+      }));
+      const normalized = getOrderedRasterLayers(definitions, {
+        order: previous,
+        preferences: {},
+      }).map((item) => item.id);
+      return moveRasterLayer(
+        { order: normalized, preferences: {} },
+        packageId,
+        direction < 0 ? 'up' : 'down',
+      ).order;
     });
   }, [offlineRegionPackages]);
 
@@ -2315,8 +2321,12 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     if (!map) return;
     const wantedLayerKeys = new Set<string>();
 
-    const orderedPackages = [...offlineRegionPackages].sort((a, b) =>
-      offlineRegionOrder.indexOf(a.id) - offlineRegionOrder.indexOf(b.id),
+    const orderedPackages = getOrderedRasterLayers(
+      offlineRegionPackages.map((item) => ({
+        ...item,
+        kind: 'offline-region' as const,
+      })),
+      { order: offlineRegionOrder, preferences: {} },
     );
     orderedPackages.forEach((packageInfo, packageOrder) => {
       packageInfo.sources.forEach((source, sourceIndex) => {
