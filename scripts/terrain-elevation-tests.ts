@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   computeHillshadeGrid,
+  addTerrainGridNeighbourHalo,
   computeHornTerrainMetrics,
   decodeTerrariumImageData,
   generateTerrainContourSegments,
@@ -11,6 +12,26 @@ import {
 
 assert.equal(decodeTerrariumPixel(128, 0, 0), 0);
 assert.equal(decodeTerrariumPixel(128, 1, 128), 1.5);
+
+const centreTile = { width: 2, height: 2, elevations: new Float32Array([1, 2, 3, 4]) };
+const topTile = { width: 2, height: 2, elevations: new Float32Array([9, 10, 11, 12]) };
+const leftTile = { width: 2, height: 2, elevations: new Float32Array([5, 6, 7, 8]) };
+const topLeftTile = { width: 2, height: 2, elevations: new Float32Array([13, 14, 15, 16]) };
+const halo = addTerrainGridNeighbourHalo(centreTile, new Map([
+  ['0,-1', topTile],
+  ['-1,0', leftTile],
+  ['-1,-1', topLeftTile],
+]));
+assert.deepEqual([halo.width, halo.height], [4, 4]);
+assert.equal(halo.elevations[0], 16); // north-west diagonal neighbour
+assert.equal(halo.elevations[1], 11); // north neighbour's south-west pixel
+assert.equal(halo.elevations[4], 6); // west neighbour's east-most pixel
+assert.equal(halo.elevations[5], 1); // centre tile's north-west pixel
+assert.equal(halo.elevations[10], 4); // centre tile's south-east pixel
+assert.throws(() => addTerrainGridNeighbourHalo(centreTile, new Map([
+  ['1,0', { width: 3, height: 2, elevations: new Float32Array(6) }],
+])), RangeError);
+
 assert.ok(Number.isNaN(decodeTerrariumPixel(0, 0, 0, 0)));
 
 const decoded = decodeTerrariumImageData({
