@@ -219,7 +219,11 @@ export function generateTerrainContourSegments(
         if (unique.length === 2) pairs.push([0, 1]);
         else if (unique.length === 4) {
           const centreIsHigh = values.reduce((sum, value) => sum + value, 0) / 4 >= level;
-          if (centreIsHigh) pairs.push([0, 1], [2, 3]);
+          const topLeftIsHigh = values[0] >= level;
+          // Resolve the saddle by connecting around the low diagonal when the
+          // cell centre is high, or around the high diagonal when it is low.
+          // The diagonal orientation matters; centre height alone is insufficient.
+          if (centreIsHigh === topLeftIsHigh) pairs.push([0, 1], [2, 3]);
           else pairs.push([0, 3], [1, 2]);
         }
 
