@@ -677,7 +677,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [offlineRegionPlan, setOfflineRegionPlan] = useState<OfflineRegionPlan | null>(null);
   const [offlineRegionPackages, setOfflineRegionPackages] = useState<OfflineRegionPackageInfo[]>([]);
   const [offlineRegionPendingPackages, setOfflineRegionPendingPackages] = useState<OfflineRegionPackageInfo[]>([]);
-  const [offlineRegionVisibility, setOfflineRegionVisibility] = useState<Record<string, boolean>>({});
+  const [offlineRegionVisibility, setOfflineRegionVisibility] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gis_offline_region_visibility') || '{}') as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === 'boolean'));
+    } catch {
+      return {};
+    }
+  });
   const [offlineRegionOpacity, setOfflineRegionOpacity] = useState<Record<string, number>>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('gis_offline_region_opacity') || '{}') as Record<string, unknown>;
@@ -822,6 +829,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       // Ignore storage errors; current session opacity still works.
     }
   }, [offlineRegionOpacity]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_offline_region_visibility', JSON.stringify(offlineRegionVisibility));
+    } catch {
+      // Ignore storage errors; current session visibility still works.
+    }
+  }, [offlineRegionVisibility]);
 
   useEffect(() => {
     try {
@@ -2310,7 +2325,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         wantedLayerKeys.add(layerKey);
         const paneName = `offline-region-${packageInfo.id}-${source.id}`;
         const pane = map.getPane(paneName) ?? map.createPane(paneName);
-        pane.style.zIndex = String(280 + packageOrder * 12 + Math.min(sourceIndex, 10));
+        pane.style.zIndex = String(280 + (orderedPackages.length - packageOrder) * 12 + Math.min(sourceIndex, 10));
 
         let layer = offlineRegionLayersRef.current.get(layerKey);
         if (!layer) {
