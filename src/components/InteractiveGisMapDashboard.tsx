@@ -1775,6 +1775,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     const terrainPane = map.createPane('terrainPane');
     terrainPane.style.zIndex = '250';
     terrainPane.style.mixBlendMode = 'multiply';
+    const demTerrainPane = map.createPane('demTerrainPane');
+    demTerrainPane.style.zIndex = '270';
     const tileGroup = L.layerGroup().addTo(map);
     const overlayGroup = L.layerGroup().addTo(map);
     const gpsGroup = L.layerGroup().addTo(map);
@@ -1944,7 +1946,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
               imageData.data[i * 4 + 3] = Number.isFinite(metrics.slopeDegrees[i]) ? 150 : 0;
             }
             context.putImageData(imageData, 0, 0);
-            overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false }));
+            overlays.addLayer(L.imageOverlay(canvas.toDataURL('image/png'), bounds, { opacity: 0.8, interactive: false, pane: 'demTerrainPane' }));
           }
         }
 
@@ -1958,6 +1960,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
               weight: 1,
               opacity: 0.85,
               interactive: false,
+              pane: 'demTerrainPane',
             }));
           }
         }
