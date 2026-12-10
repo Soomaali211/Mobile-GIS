@@ -124,7 +124,7 @@ async function writePackage(info: OfflineRegionPackageInfo): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(PACKAGE_STORE, 'readwrite');
     transaction.objectStore(PACKAGE_STORE).put(info);
-    transaction.oncomplete = () => resolve();
+    transaction.oncomplete = () => { packageListCache = null; resolve(); };
     transaction.onerror = () => reject(transaction.error ?? new Error('Package metadata lama kaydin karin.'));
     transaction.onabort = () => reject(transaction.error ?? new Error('Kaydinta package-ka waa la joojiyey.'));
   });
@@ -194,7 +194,7 @@ async function removePackageRecords(packageId: string): Promise<void> {
           });
         };
       };
-      transaction.oncomplete = () => resolve();
+      transaction.oncomplete = () => { packageListCache = null; resolve(); };
       transaction.onerror = () => resolve();
       transaction.onabort = () => resolve();
     } catch {
