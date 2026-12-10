@@ -37,6 +37,9 @@ export interface RasterLayerState {
 }
 
 export type RasterLayerPreferencePatch = Partial<RasterLayerPreference>;
+export type SavedRasterLayerState = Partial<Omit<RasterLayerState, 'preferences'>> & {
+  preferences?: Record<string, Partial<RasterLayerPreference> | undefined>;
+};
 
 const BLEND_MODES = new Set<RasterBlendMode>([
   'normal', 'multiply', 'screen', 'overlay', 'soft-light', 'darken', 'lighten',
@@ -67,7 +70,7 @@ function validateDefinitions(definitions: RasterLayerDefinition[]): void {
 /** Build safe defaults and merge only preferences for currently registered layers. */
 export function createRasterLayerState(
   definitions: RasterLayerDefinition[],
-  saved?: Partial<RasterLayerState> | null,
+  saved?: SavedRasterLayerState | null,
 ): RasterLayerState {
   validateDefinitions(definitions);
   const knownIds = new Set(definitions.map((layer) => layer.id));
