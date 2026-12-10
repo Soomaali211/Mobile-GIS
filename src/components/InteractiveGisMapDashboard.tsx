@@ -678,6 +678,16 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [offlineRegionPackages, setOfflineRegionPackages] = useState<OfflineRegionPackageInfo[]>([]);
   const [offlineRegionPendingPackages, setOfflineRegionPendingPackages] = useState<OfflineRegionPackageInfo[]>([]);
   const [offlineRegionVisibility, setOfflineRegionVisibility] = useState<Record<string, boolean>>({});
+  const [offlineRegionOpacity, setOfflineRegionOpacity] = useState<Record<string, number>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gis_offline_region_opacity') || '{}') as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(saved).filter(([, value]) =>
+        typeof value === 'number' && Number.isFinite(value),
+      ).map(([id, value]) => [id, Math.min(100, Math.max(0, value as number))]));
+    } catch {
+      return {};
+    }
+  });
   const offlineRegionLayersRef = useRef<Map<string, L.Layer>>(new Map());
   const [offlineRegionStorage, setOfflineRegionStorage] = useState({ count: 0, bytes: 0, tileCount: 0 });
   const [offlineRegionProgress, setOfflineRegionProgress] = useState<OfflineRegionDownloadProgress | null>(null);
@@ -778,6 +788,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   }, []);
 
   useEffect(() => { void refreshOfflineRegionPackages(); }, [refreshOfflineRegionPackages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gis_offline_region_opacity', JSON.stringify(offlineRegionOpacity));
+    } catch {
+      // Ignore storage errors; current session opacity still works.
+    }
+  }, [offlineRegionOpacity]);
 
   const prepareOfflineRegionPlan = useCallback(() => {
     const map = leafletMapRef.current;
@@ -2340,6 +2358,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           offlineRegionLayersRef.current.set(layerKey, layer);
         }
 
+        (layer as L.GridLayer).setOpacity((offlineRegionOpacity[packageInfo.id] ?? 100) / 100);
+
         if (offlineRegionVisibility[packageInfo.id] !== false) {
           if (!map.hasLayer(layer)) map.addLayer(layer);
         } else if (map.hasLayer(layer)) {
@@ -2354,7 +2374,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         offlineRegionLayersRef.current.delete(layerKey);
       }
     }
-  }, [offlineRegionPackages, offlineRegionVisibility, activeCaseId]);
+  }, [offlineRegionPackages, offlineRegionVisibility, offlineRegionOpacity, activeCaseId]);
 
   // Render DEM-derived hillshade and contour overlays for the tile beneath the map centre.
   useEffect(() => {
@@ -6721,12 +6741,29 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                           </div>
                         ))}
                         {offlineRegionPackages.map((item) => (
-                          <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg border border-current/10 p-2 text-[9px]">
-                            <label className="flex min-w-0 items-center gap-2">
-                              <input type="checkbox" checked={offlineRegionVisibility[item.id] !== false} onChange={(e) => setOfflineRegionVisibility((previous) => ({ ...previous, [item.id]: e.target.checked }))} className="h-3.5 w-3.5 accent-[#22C55E]" />
-                              <span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</span></span>
+                          <div key={item.id} className="rounded-lg border border-current/10 p-2 text-[9px] space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex min-w-0 items-center gap-2">
+                                <input type="checkbox" checked={offlineRegionVisibility[item.id] !== false} onChange={(e) => setOfflineRegionVisibility((previous) => ({ ...previous, [item.id]: e.target.checked }))} className="h-3.5 w-3.5 accent-[#22C55E]" />
+                                <span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="block opacity-60">{formatOfflineBytes(item.storedBytes)} · {item.downloadedTiles.toLocaleString()} tiles · z{item.minZoom}–{item.maxZoom}</span></span>
+                              </label>
+                              <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
+                            </div>
+                            <label className="flex items-center gap-2 text-[9px] opacity-80">
+                              <span className="w-16 shrink-0">Opacity</span>
+                              <input
+                                type="range"
+                                min="0"
+                                max="100"
+                                step="5"
+                                value={offlineRegionOpacity[item.id] ?? 100}
+                                onChange={(e) => setOfflineRegionOpacity((previous) => ({ ...previous, [item.id]: Number(e.target.value) }))}
+                                disabled={offlineRegionVisibility[item.id] === false}
+                                className="min-w-0 flex-1 accent-[#22C55E] disabled:opacity-40"
+                                aria-label={`Opacity ${item.name}`}
+                              />
+                              <span className="w-8 text-right tabular-nums">{offlineRegionOpacity[item.id] ?? 100}%</span>
                             </label>
-                            <button type="button" onClick={() => void removeOfflineRegionPackage(item)} className="shrink-0 rounded px-1.5 py-1 text-rose-500">Ka saar</button>
                           </div>
                         ))}
                         <p className="text-[9px] opacity-55">IndexedDB ayuu ku kaydsan yahay. Ka hor isticmaalka offline, hubi shuruudaha adeegga tile source kasta; qaar waxay xaddidaan bulk downloads.</p>
