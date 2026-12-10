@@ -4,7 +4,7 @@ import { leafletRasterLayer } from 'pmtiles';
 import { deletePmtilesRasterArchive, getPmtilesRasterArchiveStorage, importPmtilesRasterArchive, listPmtilesRasterArchives, openStoredPmtilesRasterArchive, type PmtilesRasterArchiveInfo } from '../utils/pmtilesRasterStorage';
 import { addTerrainGridNeighbourHalo, computeHillshadeGrid, computeHornTerrainMetrics, generateTerrainContourSegments, lonLatToTerrainTilePixel, type TerrainGrid } from '../utils/terrainElevationEngine';
 import { clearTerrariumTileCache, getTerrariumTileCacheStats, loadTerrariumGrid } from '../utils/terrainTileStorage';
-import { getOrderedRasterLayers, moveRasterLayer } from '../utils/rasterLayerManager';
+import { createRasterLayerState, getOrderedRasterLayers, moveRasterLayer } from '../utils/rasterLayerManager';
 import {
   createOfflineRegionPlan,
   formatOfflineBytes,
@@ -2321,14 +2321,23 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     if (!map) return;
     const wantedLayerKeys = new Set<string>();
 
-    const orderedPackages = getOrderedRasterLayers(
-      offlineRegionPackages.map((item) => ({
-        ...item,
-        kind: 'offline-region' as const,
-      })),
-      { order: offlineRegionOrder, preferences: {} },
-    );
+    const packageRasterDefinitions = offlineRegionPackages.map((item) => ({
+      ...item,
+      kind: 'offline-region' as const,
+    }));
+    const packageRasterState = createRasterLayerState(packageRasterDefinitions, {
+      order: offlineRegionOrder,
+      preferences: Object.fromEntries(offlineRegionPackages.map((item) => [
+        item.id,
+        {
+          visible: offlineRegionVisibility[item.id] !== false,
+          opacity: offlineRegionOpacity[item.id] ?? 100,
+        },
+      ])),
+    });
+    const orderedPackages = getOrderedRasterLayers(packageRasterDefinitions, packageRasterState);
     orderedPackages.forEach((packageInfo, packageOrder) => {
+      const presentation = packageRasterState.preferences[packageInfo.id];
       packageInfo.sources.forEach((source, sourceIndex) => {
         if (source.id === 'dem-terrarium') return;
         const layerKey = `${packageInfo.id}/${source.id}`;
@@ -2420,9 +2429,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           offlineRegionLayersRef.current.set(layerKey, layer);
         }
 
-        (layer as L.GridLayer).setOpacity((offlineRegionOpacity[packageInfo.id] ?? 100) / 100);
+        (layer as L.GridLayer).setOpacity(presentation.opacity / 100);
 
-        if (offlineRegionVisibility[packageInfo.id] !== false) {
+        if (presentation.visible) {
           if (!map.hasLayer(layer)) map.addLayer(layer);
         } else if (map.hasLayer(layer)) {
           map.removeLayer(layer);
